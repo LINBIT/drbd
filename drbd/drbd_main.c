@@ -4414,6 +4414,7 @@ enum drbd_ret_code drbd_create_device(struct drbd_adm_ctx *adm_ctx, unsigned int
 				      struct drbd_device_conf *device_conf,
 				      struct drbd_device **p_device)
 {
+	unsigned long spin_lock_flags;
 	struct drbd_resource *resource = adm_ctx->resource;
 	struct drbd_connection *connection;
 	struct drbd_device *device;
@@ -6308,7 +6309,7 @@ static int suspend_io_uuid_unlocked(struct drbd_peer_device *peer_device)
 }
 
 /* Called with application writes drained by the caller */
-static void forget_bitmap(struct drbd_device *device, int node_id)
+static void forget_bitmap(struct drbd_device *device, int node_id, unsigned long *spin_lock_flags_p)
 {
 	int bitmap_index = device->ldev->md.peers[node_id].bitmap_index;
 	const char *name;
@@ -6316,7 +6317,7 @@ static void forget_bitmap(struct drbd_device *device, int node_id)
 	if (_drbd_bm_total_weight(device, bitmap_index) == 0)
 		return;
 
-	spin_unlock_irq(&device->ldev->md.uuid_lock);
+	spin_unlock_irqrestore(&device->ldev->md.uuid_lock, *spin_lock_flags_p);
 	rcu_read_lock();
 	name = name_of_node_id(device->resource, node_id);
 	drbd_info(device, "clearing bitmap UUID and content (%lu bits) for node %d (%s)(slot %d)\n",
@@ -6326,10 +6327,10 @@ static void forget_bitmap(struct drbd_device *device, int node_id)
 	_drbd_bm_clear_many_bits(device, bitmap_index, 0, -1UL);
 	drbd_bm_unlock(device);
 	drbd_md_mark_dirty(device);
-	spin_lock_irq(&device->ldev->md.uuid_lock);
+	spin_lock_irqsave(&device->ldev->md.uuid_lock, *spin_lock_flags_p);
 }
 
-static int copy_bitmap(struct drbd_peer_device *receiving_pd, int from_id, int to_id)
+static int copy_bitmap(struct drbd_peer_device *receiving_pd, int from_id, int to_id, unsigned long *spin_lock_flags_p)
 {
 	struct drbd_device *device = receiving_pd->device;
 	struct drbd_peer_device *peer_device = peer_device_by_node_id(device, to_id);
@@ -6355,7 +6356,7 @@ static int copy_bitmap(struct drbd_peer_device *receiving_pd, int from_id, int t
 	if (peer_device && peer_device->comm_bitmap_uuid == previous_bitmap_uuid)
 		peer_device->comm_bitmap_uuid = peer_md[from_id].bitmap_uuid;
 
-	spin_unlock_irq(&device->ldev->md.uuid_lock);
+	spin_unlock_irqrestore(&device->ldev->md.uuid_lock, *spin_lock_flags_p);
 	rcu_read_lock();
 	from_name = name_of_node_id(device->resource, from_id);
 	to_name = name_of_node_id(device->resource, to_id);
@@ -6373,7 +6374,7 @@ static int copy_bitmap(struct drbd_peer_device *receiving_pd, int from_id, int t
 	drbd_bm_unlock(device);
 	drbd_resume_io(device);
 	drbd_md_mark_dirty(device);
-	spin_lock_irq(&device->ldev->md.uuid_lock);
+	spin_lock_irqsave(&device->ldev->md.uuid_lock, *spin_lock_flags_p);
 	return 0;
 }
 
@@ -6423,7 +6424,7 @@ static bool node_connected(struct drbd_resource *resource, int node_id)
 }
 
 /* Returns whether it copied a slot, or a negative error */
-static int detect_copy_ops_on_peer(struct drbd_peer_device *peer_device)
+static int detect_copy_ops_on_peer(struct drbd_peer_device *peer_device, unsigned long *spin_lock_irq_flags_p)
 {
 	struct drbd_device *device = peer_device->device;
 	struct drbd_peer_md *peer_md = device->ldev->md.peers;
@@ -6484,7 +6485,7 @@ found:
 
 	if (from_id != node_id1 &&
 	    peer_md[node_id1].bitmap_uuid != peer_bm_uuid) {
-		err = copy_bitmap(peer_device, from_id, node_id1);
+		err = copy_bitmap(peer_device, from_id, node_id1, spin_lock_irq_flags_p);
 		if (err)
 			return err;
 		modified = true;
@@ -6492,7 +6493,7 @@ found:
 	}
 	if (from_id != node_id2 &&
 	    peer_md[node_id2].bitmap_uuid != peer_bm_uuid) {
-		err = copy_bitmap(peer_device, from_id, node_id2);
+		err = copy_bitmap(peer_device, from_id, node_id2, spin_lock_irq_flags_p);
 		if (err)
 			return err;
 		modified = true;
@@ -6503,6 +6504,7 @@ found:
 
 int drbd_uuid_detect_finished_resyncs(struct drbd_peer_device *peer_device)
 {
+	unsigned long spin_lock_irq_flags;
 	u64 peer_current_uuid = peer_device->current_uuid & ~UUID_PRIMARY;
 	struct drbd_device *device = peer_device->device;
 	struct drbd_peer_md *peer_md = device->ldev->md.peers;
@@ -6517,7 +6519,7 @@ int drbd_uuid_detect_finished_resyncs(struct drbd_peer_device *peer_device)
 		!(peer_device->uuid_flags & UUID_FLAG_SYNC_TARGET) &&
 		!(peer_device->comm_uuid_flags & UUID_FLAG_SYNC_TARGET);
 
-	spin_lock_irq(&device->ldev->md.uuid_lock);
+	spin_lock_irqsave(&device->ldev->md.uuid_lock, spin_lock_irq_flags);
 
 	if (peer_device->repl_state[NOW] == L_OFF && current_equal) {
 		u64 bm_to_peer = peer_device->comm_bitmap_uuid & ~UUID_PRIMARY;
@@ -6553,7 +6555,7 @@ int drbd_uuid_detect_finished_resyncs(struct drbd_peer_device *peer_device)
 				set_bit(RS_SOURCE_MISSED_END, peer_device->flags);
 			}
 		}
-		spin_unlock_irq(&device->ldev->md.uuid_lock);
+		spin_unlock_irq(&device->ldev->md.uuid_lock, spin_lock_irq_flags);
 		return 0;
 	}
 
@@ -6592,7 +6594,7 @@ int drbd_uuid_detect_finished_resyncs(struct drbd_peer_device *peer_device)
 				if (node_id == peer_device->node_id)
 					drbd_print_uuids(peer_device, "updated UUIDs");
 				else if (test_bit(__MDF_HAVE_BITMAP, &peer_md[node_id].flags))
-					forget_bitmap(device, node_id);
+					forget_bitmap(device, node_id, &spin_lock_irq_flags);
 				else
 					drbd_info(device, "Clearing bitmap UUID for node %d\n",
 						  node_id);
@@ -6609,7 +6611,7 @@ int drbd_uuid_detect_finished_resyncs(struct drbd_peer_device *peer_device)
 					 peer_md[node_id].bitmap_dagtag)) {
 				if (test_bit(__MDF_HAVE_BITMAP, &peer_md[node_id].flags) &&
 				    test_bit(__MDF_HAVE_BITMAP, &peer_md[from_node_id].flags)) {
-					err = copy_bitmap(peer_device, from_node_id, node_id);
+					err = copy_bitmap(peer_device, from_node_id, node_id, &spin_lock_irq_flags);
 					if (err)
 						break;
 				} else {
@@ -6623,13 +6625,13 @@ int drbd_uuid_detect_finished_resyncs(struct drbd_peer_device *peer_device)
 	}
 
 	if (!err) {
-		ret = detect_copy_ops_on_peer(peer_device);
+		ret = detect_copy_ops_on_peer(peer_device, &spin_lock_irq_flags);
 		if (ret < 0)
 			err = ret;
 		else if (ret)
 			write_bm = true;
 	}
-	spin_unlock_irq(&device->ldev->md.uuid_lock);
+	spin_unlock_irq(&device->ldev->md.uuid_lock, spin_lock_irq_flags);
 
 	if (write_bm || filled) {
 		u64 to_nodes = filled ? -1 : ~NODE_MASK(peer_device->node_id);
@@ -6967,7 +6969,6 @@ static void md_sync_timer_fn(struct timer_list *t)
 
 	drbd_device_post_work(device, MD_SYNC);
 }
-
 
 void lock_all_resources(void)
 {
