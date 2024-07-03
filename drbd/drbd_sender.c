@@ -3888,7 +3888,7 @@ static void wait_for_sender_todo(struct drbd_connection *connection)
 	int uncork, cork;
 	bool got_something = 0;
 
-	got_something = check_sender_todo(connection);
+	got_something = check_sender_todo(connection, &spin_lock_irq_flags);
 	if (got_something)
 		return;
 
@@ -3912,7 +3912,7 @@ static void wait_for_sender_todo(struct drbd_connection *connection)
 
 		prepare_to_wait(&connection->sender_work.q_wait, &wait,
 				TASK_INTERRUPTIBLE);
-		if (check_sender_todo(connection) || signal_pending(current))
+		if (check_sender_todo(connection, &spin_lock_irq_flags) || signal_pending(current))
 			break;
 
 		/* We found nothing new to do, no to-be-communicated request,
@@ -4121,7 +4121,7 @@ static int process_one_request(struct drbd_connection *connection)
 	__req_mod(req, what, peer_device, &m);
 	read_unlock_irq(&connection->resource->state_rwlock);
 
-	check_sender_todo(connection);
+	check_sender_todo(connection, &spin_lock_irq_flags);
 
 	if (m.bio)
 		complete_master_bio(device, &m);
