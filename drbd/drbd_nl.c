@@ -8768,3 +8768,73 @@ out:
 	adm_ctx->result = retcode;
 	return 0;
 }
+
+static const struct genl_multicast_group drbd_nl_mcgrps[] = {
+	[DRBD_NLGRP_EVENTS] = { .name = "events", },
+};
+
+struct genl_family drbd_nl_family __ro_after_init = {
+	.name		= "drbd",
+	.version	= DRBD_FAMILY_VERSION,
+	.hdrsize	= NLA_ALIGN(sizeof(struct drbd_genlmsghdr)),
+	.ops		= drbd_nl_ops,
+	.n_ops		= ARRAY_SIZE(drbd_nl_ops),
+	/*
+	 * All our commands predate strict genetlink validation: the dump
+	 * commands take a DRBD_NLA_CFG_CONTEXT filter which they parse
+	 * themselves, so they carry no policy. Without this the kernel would
+	 * substitute a reject-all policy for them and fail every filtered dump.
+	 */
+	.resv_start_op	= DRBD_ADM_GET_PATHS + 1,
+	.pre_doit	= drbd_pre_doit,
+	.post_doit	= drbd_post_doit,
+	.mcgrps		= drbd_nl_mcgrps,
+	.n_mcgrps	= ARRAY_SIZE(drbd_nl_mcgrps),
+	.parallel_ops	= true,
+	.module		= THIS_MODULE,
+	.netnsok	= true,
+};
+
+/* TODO: WinDRBD specific: we have several static variables which we
+ * can only access in here:
+ */
+
+/* For WINDRBD_NETLINK_FAMILY_ID: */
+#include "windrbd/windrbd_ioctl.h"
+
+/* Those two functions taken from netlink.c_inc, originally they
+ * are probably generated.
+ */
+
+int drbd_tla_parse(struct nlmsghdr *nlh, struct nlattr **attr)
+{
+		/* Since drbd_nl.c does not have an initialization
+		 * function and drbd_genl_family is static (we don't
+		 * want to change the header), we initialize that here.
+		 * This is 'our' function.
+		 */
+	drbd_genl_family.id = WINDRBD_NETLINK_FAMILY_ID;
+
+       return nla_parse(attr, ARRAY_SIZE(drbd_tla_nl_policy) - 1,
+               nlmsg_attrdata(nlh, GENL_HDRLEN + drbd_genl_family.hdrsize),
+               nlmsg_attrlen(nlh, GENL_HDRLEN + drbd_genl_family.hdrsize),
+               drbd_tla_nl_policy);
+}
+
+struct genl_ops *get_drbd_genl_ops(u8 cmd)
+{
+       int i;
+
+       for (i=0; i<sizeof(drbd_genl_ops)/sizeof((drbd_genl_ops)[0]); i++) {
+               if (drbd_genl_ops[i].cmd == cmd)
+                       return &drbd_genl_ops[i];
+       }
+       return NULL;
+}
+
+/* Don't want to touch magic func header, which declares this static */
+
+const char *windrbd_genl_cmd_to_str(u8 cmd)
+{
+       return drbd_genl_cmd_to_str(cmd);
+}
