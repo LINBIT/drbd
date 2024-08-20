@@ -30,6 +30,7 @@
 #include <linux/netlink.h>
 #include <net/net_namespace.h>
 
+#include "windrbd.h"
 #include "drbd_meta_data.h"
 #include "drbd_legacy_84.h"
 
@@ -867,6 +868,14 @@ drbd_set_role(struct drbd_resource *resource, enum drbd_role role,
 	const char *err_str = NULL;
 	bool force = flags & CS_FORCE_ROLE;
 	bool fenced_peers = false;
+	struct block_device *bdev = NULL;
+	enum drbd_role old_role = resource->role[NOW];
+
+	if (old_role == R_PRIMARY && role == R_SECONDARY) {
+		idr_for_each_entry(&resource->devices, device, vnr) {
+			windrbd_become_secondary(device, &err_str);
+		}
+	}
 
 	flags |= CS_ALREADY_SERIALIZED | CS_DONT_RETRY | CS_WAIT_COMPLETE;
 
@@ -1099,6 +1108,12 @@ retry:
 		drbd_md_sync_if_dirty(device);
 		if (!resource->res_opts.auto_promote && role == R_PRIMARY)
 			kobject_uevent(&disk_to_dev(device->vdisk)->kobj, KOBJ_CHANGE);
+	}
+
+	if (old_role == R_SECONDARY && role == R_PRIMARY) {
+		idr_for_each_entry(&resource->devices, device, vnr) {
+			windrbd_become_primary(device, &err_str);
+		}
 	}
 
 out:
