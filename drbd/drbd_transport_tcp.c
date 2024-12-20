@@ -295,7 +295,9 @@ static int dtt_recv_short(struct socket *socket, void *buf, size_t size, int fla
 
 	ret = kernel_recvmsg(socket, &msg, &iov, 1, size, flags);
 
+#if 0
 	if (IS_ENABLED(CONFIG_BLK_DEV_DRBD_TCP_TLS) && msg.msg_controllen != sizeof(u)) {
+	if (msg.msg_controllen != sizeof(u)) {
 		u8 level, description;
 
 		switch (tls_get_record_type(socket->sk, &u.cmsg)) {
@@ -313,6 +315,7 @@ static int dtt_recv_short(struct socket *socket, void *buf, size_t size, int fla
 			break;
 		}
 	}
+#endif
 
 	return ret;
 }
