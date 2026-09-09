@@ -746,7 +746,9 @@ int w_resync_timer(struct drbd_work *w, int cancel)
 			begin_state_change(resource, &irq_flags, 0);
 			peer_device->resync_active[NEW] = false;
 			end_state_change(resource, &irq_flags, "resync-inactive");
-		}
+		} /* else
+			mod_timer(&peer_device->resync_timer, jiffies + HZ/10); */
+
 		break;
 	}
 
@@ -1411,6 +1413,15 @@ static int make_resync_request(struct drbd_peer_device *peer_device, int cancel)
 
 	if (unlikely(cancel))
 		return 0;
+
+	if (peer_device->rs_total == 0) {
+		/* empty resync? */
+		if (!drbd_any_flush_pending(connection->resource))
+			drbd_resync_finished(peer_device, D_MASK);
+		else
+			mod_timer(&peer_device->resync_timer, jiffies + HZ/10);
+		return 0;
+	}
 
 	if (test_bit(SYNC_TARGET_TO_BEHIND, peer_device->flags)) {
 		/* If a P_RS_CANCEL_AHEAD on control socket overtook the
