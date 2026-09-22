@@ -713,6 +713,7 @@ void conn_connect2(struct drbd_connection *connection)
 		struct drbd_connection *lost_peer = lost_node_id == -1 ? NULL :
 			drbd_get_connection_by_node_id(connection->resource, lost_node_id);
 
+		connection->reconcile_handshake.sent_lost_node_id = -1;
 		if (lost_peer) {
 			if (!drbd_send_peer_dagtag(connection, lost_peer))
 				connection->reconcile_handshake.sent_lost_node = true;
@@ -6795,6 +6796,10 @@ static bool reconcile_equal_uuid_bitmap_strategy(struct drbd_peer_device *peer_d
 	if (!(connection->agreed_features & DRBD_FF_RECONCILE_RECONNECT))
 		return false;
 	if (!connecting && !(by_provenance && peer_device->repl_state[NOW] == L_ESTABLISHED))
+		return false;
+	/* Both sides must name the same lost primary, else they decide differently. */
+	if (connection->reconcile_handshake.sent_lost_node_id !=
+	    connection->reconcile_handshake.lost_node_id)
 		return false;
 
 	if (by_provenance) {
