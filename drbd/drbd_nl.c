@@ -8787,9 +8787,13 @@ static const struct genl_multicast_group drbd_nl_mcgrps[] = {
 	[DRBD_NLGRP_EVENTS] = { .name = "events", },
 };
 
+/* For WINDRBD_NETLINK_FAMILY_ID: */
+#include "windrbd/windrbd_ioctl.h"
+
 struct genl_family drbd_nl_family __ro_after_init = {
 	.name		= "drbd",
 	.version	= DRBD_FAMILY_VERSION,
+	.id		= WINDRBD_NETLINK_FAMILY_ID,
 	.hdrsize	= NLA_ALIGN(sizeof(struct drbd_genlmsghdr)),
 	.ops		= drbd_nl_ops,
 	.n_ops		= ARRAY_SIZE(drbd_nl_ops),
@@ -8813,42 +8817,81 @@ struct genl_family drbd_nl_family __ro_after_init = {
  * can only access in here:
  */
 
-/* For WINDRBD_NETLINK_FAMILY_ID: */
-#include "windrbd/windrbd_ioctl.h"
-
 /* Those two functions taken from netlink.c_inc, originally they
  * are probably generated.
  */
 
 int drbd_tla_parse(struct nlmsghdr *nlh, struct nlattr **attr)
 {
-		/* Since drbd_nl.c does not have an initialization
-		 * function and drbd_genl_family is static (we don't
-		 * want to change the header), we initialize that here.
-		 * This is 'our' function.
-		 */
-	drbd_genl_family.id = WINDRBD_NETLINK_FAMILY_ID;
+	/* TODO: no validation currently. This is done by functions
+ 	 * in linux/drbd_nl_gen.c.
+ 	 */
 
-       return nla_parse(attr, ARRAY_SIZE(drbd_tla_nl_policy) - 1,
-               nlmsg_attrdata(nlh, GENL_HDRLEN + drbd_genl_family.hdrsize),
-               nlmsg_attrlen(nlh, GENL_HDRLEN + drbd_genl_family.hdrsize),
-               drbd_tla_nl_policy);
+       return nla_parse(attr, 0,
+               nlmsg_attrdata(nlh, GENL_HDRLEN + drbd_nl_family.hdrsize),
+               nlmsg_attrlen(nlh, GENL_HDRLEN + drbd_nl_family.hdrsize),
+               NULL);
 }
 
 struct genl_ops *get_drbd_genl_ops(u8 cmd)
 {
        int i;
 
-       for (i=0; i<sizeof(drbd_genl_ops)/sizeof((drbd_genl_ops)[0]); i++) {
-               if (drbd_genl_ops[i].cmd == cmd)
-                       return &drbd_genl_ops[i];
+       for (i=0; i<sizeof(drbd_nl_ops)/sizeof((drbd_nl_ops)[0]); i++) {
+               if (drbd_nl_ops[i].cmd == cmd)
+                       return &drbd_nl_ops[i];
        }
        return NULL;
 }
+
+
+static const char *drbd_nlops_names[38] = {
+	"DRBD_ADM_NEW_MINOR",
+	"DRBD_ADM_DEL_MINOR",
+	"DRBD_ADM_NEW_RESOURCE",
+	"DRBD_ADM_DEL_RESOURCE",
+	"DRBD_ADM_RESOURCE_OPTS",
+	"DRBD_ADM_CONNECT",
+	"DRBD_ADM_DISCONNECT",
+	"DRBD_ADM_ATTACH",
+	"DRBD_ADM_RESIZE",
+	"DRBD_ADM_PRIMARY",
+	"DRBD_ADM_SECONDARY",
+	"DRBD_ADM_NEW_C_UUID",
+	"DRBD_ADM_START_OV",
+	"DRBD_ADM_DETACH",
+	"DRBD_ADM_INVALIDATE",
+	"DRBD_ADM_INVALIDATE_PEER",
+	"DRBD_ADM_PAUSE_SYNC",
+	"DRBD_ADM_RESUME_SYNC",
+	"DRBD_ADM_SUSPEND_IO",
+	"DRBD_ADM_RESUME_IO",
+	"DRBD_ADM_OUTDATE",
+	"DRBD_ADM_GET_TIMEOUT_TYPE",
+	"DRBD_ADM_DOWN",
+	"DRBD_ADM_DISK_OPTS",
+	"DRBD_ADM_NET_OPTS",
+	"DRBD_ADM_GET_RESOURCES",
+	"DRBD_ADM_GET_DEVICES",
+	"DRBD_ADM_GET_CONNECTIONS",
+	"DRBD_ADM_GET_PEER_DEVICES",
+	"DRBD_ADM_GET_INITIAL_STATE",
+	"DRBD_ADM_FORGET_PEER",
+	"DRBD_ADM_PEER_DEVICE_OPTS",
+	"DRBD_ADM_NEW_PEER",
+	"DRBD_ADM_NEW_PATH",
+	"DRBD_ADM_DEL_PEER",
+	"DRBD_ADM_DEL_PATH",
+	"DRBD_ADM_RENAME_RESOURCE",
+	"DRBD_ADM_GET_PATHS"
+};
 
 /* Don't want to touch magic func header, which declares this static */
 
 const char *windrbd_genl_cmd_to_str(u8 cmd)
 {
-       return drbd_genl_cmd_to_str(cmd);
+	if (cmd < ARRAY_SIZE(drbd_nlops_names))
+		return drbd_nlops_names[cmd];
+
+	return "unknown command";
 }
