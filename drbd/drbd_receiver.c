@@ -713,7 +713,7 @@ void conn_connect2(struct drbd_connection *connection)
 		struct drbd_connection *lost_peer = lost_node_id == -1 ? NULL :
 			drbd_get_connection_by_node_id(connection->resource, lost_node_id);
 
-		connection->reconcile_handshake.sent_lost_node_id = -1;
+		connection->reconcile_handshake.sent_lost_node = false;
 		if (lost_peer) {
 			if (!drbd_send_peer_dagtag(connection, lost_peer))
 				connection->reconcile_handshake.sent_lost_node = true;
