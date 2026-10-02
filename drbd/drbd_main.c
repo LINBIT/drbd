@@ -3505,6 +3505,7 @@ static void drbd_device_finalize_work_fn(struct work_struct *work)
 	FINALIZE_WORK(&device->finalize_work);
 	FINALIZE_WORK(&device->submit_conflict.worker);
 	FINALIZE_WORK(&device->submit.worker);
+	FINALIZE_WORK(&device->try_get_resynced_work);
 
 	kfree(device);
 
@@ -3553,6 +3554,7 @@ void drbd_destroy_resource(struct kref *kref)
 
 	FINALIZE_WORK(&resource->twopc_work);
 	FINALIZE_WORK(&resource->empty_twopc);
+	FINALIZE_WORK(&resource->resume_twopc);
 
 	kfree(resource);
 	module_put(THIS_MODULE);
