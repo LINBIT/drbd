@@ -10461,6 +10461,53 @@ void drbd_try_get_resynced_work_fn(struct work_struct *ws)
 	kref_put(&device->kref, drbd_destroy_device);
 }
 
+static bool other_peer_up_to_date(struct drbd_peer_device *except)
+{
+	struct drbd_peer_device *peer_device;
+	bool rv = false;
+
+	rcu_read_lock();
+	for_each_peer_device_rcu(peer_device, except->device) {
+		struct net_conf *nc;
+
+		if (peer_device == except)
+			continue;
+		nc = rcu_dereference(peer_device->connection->transport.net_conf);
+		if (nc && !nc->allow_remote_read)
+			continue;
+		if (peer_device->disk_state[NOW] == D_UP_TO_DATE) {
+			rv = true;
+			break;
+		}
+	}
+	rcu_read_unlock();
+
+	return rv;
+}
+
+/* Would committing this connect leave a Primary without access to UpToDate data? */
+static bool connect_leaves_primary_without_data(struct drbd_connection *connection)
+{
+	struct drbd_peer_device *peer_device;
+	int vnr;
+
+	if (connection->resource->role[NOW] != R_PRIMARY)
+		return false;
+
+	idr_for_each_entry(&connection->peer_devices, peer_device, vnr) {
+		union drbd_state s = peer_device->connect_state;
+		bool loses_disk = (s.disk != D_MASK && s.disk < D_UP_TO_DATE) ||
+				  s.conn == L_WF_BITMAP_T;
+
+		if (!loses_disk || peer_device->device->disk_state[NOW] != D_UP_TO_DATE)
+			continue;
+		if (s.pdsk == D_UP_TO_DATE || other_peer_up_to_date(peer_device))
+			continue;
+		return true;
+	}
+	return false;
+}
+
 static void finish_nested_twopc(struct drbd_connection *connection)
 {
 	struct drbd_resource *resource = connection->resource;
@@ -10470,6 +10517,11 @@ static void finish_nested_twopc(struct drbd_connection *connection)
 	idr_for_each_entry(&connection->peer_devices, peer_device, vnr) {
 		if (!test_bit(INITIAL_STATE_RECEIVED, peer_device->flags))
 			return;
+	}
+
+	if (connect_leaves_primary_without_data(connection)) {
+		drbd_warn(connection, "Connect would leave this Primary without UpToDate data; retrying\n");
+		set_bit(CONN_HANDSHAKE_RETRY, &connection->flags);
 	}
 
 	set_bit(CONN_HANDSHAKE_READY, &connection->flags);
