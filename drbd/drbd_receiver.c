@@ -10142,6 +10142,32 @@ void drbd_try_get_resynced_work_fn(struct work_struct *ws)
 	kref_put(&device->kref, drbd_destroy_device);
 }
 
+static void maybe_force_secondary(struct drbd_peer_device *peer_device);
+
+/* Would committing this connect take a Primary's UpToDate disk away, i.e.
+ * make it adopt an other data generation? A Primary must never do that; it
+ * has to become Secondary first. Returns the first such peer device.
+ */
+static struct drbd_peer_device *
+connect_leaves_primary_without_data(struct drbd_connection *connection)
+{
+	struct drbd_peer_device *peer_device;
+	int vnr;
+
+	if (connection->resource->role[NOW] != R_PRIMARY)
+		return NULL;
+
+	idr_for_each_entry(&connection->peer_devices, peer_device, vnr) {
+		union drbd_state s = peer_device->connect_state;
+		bool loses_disk = (s.disk != D_MASK && s.disk < D_UP_TO_DATE) ||
+				  s.conn == L_WF_BITMAP_T;
+
+		if (loses_disk && peer_device->device->disk_state[NOW] == D_UP_TO_DATE)
+			return peer_device;
+	}
+	return NULL;
+}
+
 static void finish_nested_twopc(struct drbd_connection *connection)
 {
 	struct drbd_resource *resource = connection->resource;
@@ -10151,6 +10177,13 @@ static void finish_nested_twopc(struct drbd_connection *connection)
 	idr_for_each_entry(&connection->peer_devices, peer_device, vnr) {
 		if (!test_bit(INITIAL_STATE_RECEIVED, peer_device->flags))
 			return;
+	}
+
+	peer_device = connect_leaves_primary_without_data(connection);
+	if (peer_device) {
+		drbd_warn(peer_device, "Connect would outdate this Primary's data; retrying\n");
+		maybe_force_secondary(peer_device);
+		set_bit(CONN_HANDSHAKE_RETRY, &connection->flags);
 	}
 
 	set_bit(CONN_HANDSHAKE_READY, &connection->flags);
@@ -11565,7 +11598,18 @@ static int receive_current_uuid(struct drbd_connection *connection, struct packe
 
 	if (connection->peer_role[NOW] == R_UNKNOWN) {
 		set_bit(CURRENT_UUID_RECEIVED, peer_device->flags);
-		if (moved_on && device->disk_state[NOW] > D_OUTDATED)
+		/* drbd_diskless_moved_on() compares against the UUID received
+		 * last time, so a retried connect would no longer see that the
+		 * peer moved on. Remember it until the connect commits or we
+		 * are on the peer's generation.
+		 */
+		if (moved_on)
+			set_bit(PEER_MOVED_ON, &peer_device->flags);
+		else if ((current_uuid & ~UUID_PRIMARY) ==
+			 (drbd_current_uuid(device) & ~UUID_PRIMARY))
+			clear_bit(PEER_MOVED_ON, &peer_device->flags);
+		if (test_bit(PEER_MOVED_ON, &peer_device->flags) &&
+		    device->disk_state[NOW] > D_OUTDATED)
 			peer_device->connect_state.disk = D_OUTDATED;
 		return 0;
 	}

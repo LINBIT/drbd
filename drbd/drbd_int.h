@@ -791,6 +791,8 @@ enum peer_device_flag {
 	HAVE_SIZES,		/* Cleared when connection gets lost; set when sizes received */
 	UUIDS_RECEIVED,		/* Have recent UUIDs from the peer */
 	CURRENT_UUID_RECEIVED,	/* Got a p_current_uuid packet */
+	PEER_MOVED_ON,		/* Diskless peer moved on to a newer generation;
+				 * survives aborted connect attempts */
 	PEER_QUORATE,		/* Peer has quorum */
 	CURRENT_UUID_UNCONFIRMED, /* Diskless primary optimistically advanced this
 				   * peer's current_uuid (sent the new UUID, assumed
