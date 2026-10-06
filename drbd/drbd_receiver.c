@@ -10951,6 +10951,11 @@ static int receive_state(struct drbd_connection *connection, struct packet_info 
 			new_repl_state = strategy_to_repl_state(peer_device, peer_state.role, strategy);
 			if (new_repl_state == L_ESTABLISHED && device->disk_state[NOW] == D_UP_TO_DATE)
 				peer_disk_state = D_UP_TO_DATE;
+		} else if (old_peer_state.conn == L_ESTABLISHED &&
+			   peer_state.conn == L_WF_BITMAP_T) {
+			/* Peer started a reconciliation resync on its own (receive_peer_dagtag()) */
+			new_repl_state = L_WF_BITMAP_S;
+			set_bit(RECONCILIATION_RESYNC, &peer_device->flags);
 		}
 
 		put_ldev(device);
