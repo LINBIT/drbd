@@ -3422,6 +3422,14 @@ void drbd_conflict_submit_resync_request(struct drbd_peer_request *peer_req)
 			change_cstate(peer_device->connection, C_PROTOCOL_ERROR, CS_HARD);
 		}
 	} else if (canceled) {
+		/* The source holds this block's resync read until it hears
+		 * back, and has the data sent already. Tell it the block was
+		 * not written, so it releases the read and keeps the block
+		 * out of sync. On a lost connection the send fails and the
+		 * source cleans up on its own.
+		 */
+		drbd_send_ack_be(peer_device, P_RS_NEG_ACK, peer_req->i.sector,
+				 peer_req->requested_size, peer_req->block_id);
 		drbd_cleanup_received_resync_write(peer_req);
 	}
 }
