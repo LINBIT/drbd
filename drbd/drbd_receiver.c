@@ -584,9 +584,11 @@ retry:
 		goto retry;
 
 	if (rv < 0) {
-		if (rv == -ECONNRESET)
+		if (rv == -ECONNRESET) {
 			drbd_info(connection, "sock was reset by peer\n");
-		else if (rv != -ERESTARTSYS)
+			conn_closed_by_peer(connection);
+			goto out;
+		} else if (rv != -ERESTARTSYS)
 			drbd_info(connection, "sock_recvmsg returned %d\n", rv);
 	} else if (rv == 0) {
 		if (test_bit(DISCONNECT_EXPECTED, &connection->flags)) {
