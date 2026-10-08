@@ -11009,7 +11009,7 @@ static int receive_state(struct drbd_connection *connection, struct packet_info 
 			   peer_state.conn == L_WF_BITMAP_T) {
 			/* Peer started a reconciliation resync on its own (receive_peer_dagtag()) */
 			new_repl_state = L_WF_BITMAP_S;
-			set_bit(RECONCILIATION_RESYNC, &peer_device->flags);
+			set_bit(RECONCILIATION_RESYNC, peer_device->flags);
 		}
 
 		put_ldev(device);
