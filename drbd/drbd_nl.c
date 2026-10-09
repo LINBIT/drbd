@@ -8677,7 +8677,7 @@ int drbd_tla_parse(struct nlmsghdr *nlh, struct nlattr **attr)
                drbd_tla_nl_policy);
 }
 
-struct genl_ops *get_drbd_genl_ops(u8 cmd)
+const struct genl_ops *get_drbd_genl_ops(u8 cmd)
 {
        int i;
 
