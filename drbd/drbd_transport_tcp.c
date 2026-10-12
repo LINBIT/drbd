@@ -727,6 +727,25 @@ static bool dtt_connection_established(struct drbd_transport *transport,
 	return good == 2;
 }
 
+/* A peer connection arriving during the socket check means a different pair. */
+static bool dtt_connection_pending(struct dtt_path *path)
+{
+	struct drbd_listener *listener;
+	bool rv = false;
+
+	rcu_read_lock();
+	/* Pairs with xchg() in drbd_put_listener() */
+	listener = READ_ONCE(path->path.listener);
+	if (listener) {
+		spin_lock_bh(&listener->waiters_lock);
+		rv = listener->pending_accepts > 0 || !list_empty(&path->sockets);
+		spin_unlock_bh(&listener->waiters_lock);
+	}
+	rcu_read_unlock();
+
+	return rv;
+}
+
 static struct dtt_path *dtt_wait_connect_cond(struct drbd_transport *transport)
 {
 	struct drbd_listener *listener;
@@ -904,6 +923,8 @@ retry:
 
 retry_locked:
 	spin_unlock_bh(&listener->listener.waiters_lock);
+	if (s_estab)
+		tr_info(transport, "connect diag: freeing accepted socket %p\n", s_estab);
 	dtt_socket_free(&s_estab);
 	goto retry;
 
@@ -1191,6 +1212,7 @@ static void dtt_cleanup_accepted_sockets(struct dtt_path *path)
 			list_first_entry(&path->sockets, struct dtt_socket_container, list);
 
 		list_del(&socket_c->list);
+		printk("connect diag: dropping queued accepted socket %p\n", socket_c->socket);
 		dtt_socket_free(&socket_c->socket);
 		kfree(socket_c);
 	}
@@ -1332,6 +1354,9 @@ static int dtt_connect(struct drbd_transport *transport)
 						    s,
 						    use_for_data ? P_INITIAL_DATA : P_INITIAL_META);
 
+			if (err >= 0)
+				tr_info(transport, "connect diag: out socket %p sent %s\n", s, use_for_data ? "DATA" : "META");
+
 			if (err < 0) {
 				tr_warn(transport, "Error sending initial packet: %d\n", err);
 				dtt_socket_free(&s);
@@ -1360,8 +1385,11 @@ static int dtt_connect(struct drbd_transport *transport)
 				goto out_release_sockets;
 		}
 
-		if (dtt_connection_established(transport, &dsocket, &csocket, &first_path))
-			break;
+		if (dtt_connection_established(transport, &dsocket, &csocket, &first_path)) {
+			if (!dtt_connection_pending(first_path))
+				break;
+			tr_info(transport, "peer connection pending after socket check\n");
+		}
 
 retry:
 		s = NULL;
@@ -1439,6 +1467,10 @@ randomize:
 			goto out_eagain;
 
 		ok = dtt_connection_established(transport, &dsocket, &csocket, &first_path);
+		if (ok && dtt_connection_pending(first_path)) {
+			tr_info(transport, "peer connection pending after socket check\n");
+			goto retry;
+		}
 	} while (!ok);
 
 	dtt_dbg_socket(transport, dsocket, dsocket_is_server ? "use data socket, server" :
