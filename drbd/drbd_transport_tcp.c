@@ -829,6 +829,9 @@ static int dtt_accept_connection(struct drbd_transport *transport,
 
 	timeo = connect_int * HZ;
 	timeo += get_random_u32_below(2) ? timeo / 7 : -timeo / 7; /* 28.5% random jitter */
+	/* The listener is shared, a pending accept may be for another path */
+	if (pending_only)
+		timeo = HZ / 10;
 	if (nowait)
 		timeo = 0;
 
@@ -1287,7 +1290,7 @@ static int dtt_connect(struct drbd_transport *transport)
 #endif
 	int timeout, err;
 	char one = 1;
-	bool ok, nowait = false;
+	bool ok, pending = false, nowait = false;
 #if 0
 	struct tls_handshake_wait csocket_tls_wait = { .status = 0 };
 	struct tls_handshake_wait dsocket_tls_wait = { .status = 0 };
@@ -1389,6 +1392,7 @@ static int dtt_connect(struct drbd_transport *transport)
 			if (!dtt_connection_pending(first_path))
 				break;
 			tr_info(transport, "peer connection pending after socket check\n");
+			pending = true;
 		}
 
 retry:
@@ -1469,6 +1473,7 @@ randomize:
 		ok = dtt_connection_established(transport, &dsocket, &csocket, &first_path);
 		if (ok && dtt_connection_pending(first_path)) {
 			tr_info(transport, "peer connection pending after socket check\n");
+			pending = true;
 			goto retry;
 		}
 	} while (!ok);
