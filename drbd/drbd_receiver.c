@@ -7536,7 +7536,7 @@ static int receive_protocol(struct drbd_connection *connection, struct packet_in
 
 	if (mutex_lock_interruptible(&connection->resource->conf_update)) {
 		drbd_err(connection, "Interrupted while waiting for conf_update\n");
-		goto disconnect;
+		goto out_free;
 	}
 
 	mutex_lock(&connection->mutex[DATA_STREAM]);
@@ -7570,11 +7570,12 @@ static int receive_protocol(struct drbd_connection *connection, struct packet_in
 disconnect_rcu_unlock:
 	rcu_read_unlock();
 disconnect:
+	change_cstate(connection, C_DISCONNECTING, CS_HARD);
+out_free:
 	kfree(new_net_conf);
 	crypto_free_shash(peer_integrity_tfm);
 	kfree(int_dig_in);
 	kfree(int_dig_vv);
-	change_cstate(connection, C_DISCONNECTING, CS_HARD);
 	return -EIO;
 }
 
