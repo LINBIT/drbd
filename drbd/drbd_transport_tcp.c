@@ -795,7 +795,8 @@ static bool dtt_connect_pending(struct drbd_transport *transport)
 
 static int dtt_accept_connection(struct drbd_transport *transport,
 				 struct socket **socket,
-				 struct dtt_path **ret_path, bool nowait)
+				 struct dtt_path **ret_path, bool pending_only,
+				 bool nowait)
 {
 	struct drbd_tcp_transport *tcp_transport =
 		container_of(transport, struct drbd_tcp_transport, transport);
@@ -829,6 +830,10 @@ static int dtt_accept_connection(struct drbd_transport *transport,
 
 	timeo = connect_int * HZ;
 	timeo += get_random_u32_below(2) ? timeo / 7 : -timeo / 7; /* 28.5% random jitter */
+	/* The listener is shared, a pending accept may be for another path */
+	if (pending_only)
+		timeo = HZ / 10;
+
 	if (nowait)
 		timeo = 0;
 
@@ -1282,7 +1287,7 @@ static int dtt_connect(struct drbd_transport *transport)
 	key_serial_t tls_keyring, tls_privkey, tls_certificate;
 #endif
 	int timeout, err;
-	bool ok, nowait = false;
+	bool ok, nowait = false, pending = false;
 	char one = 1;
 #if 0
 	struct tls_handshake_wait csocket_tls_wait = { .status = 0 };
@@ -1387,11 +1392,13 @@ static int dtt_connect(struct drbd_transport *transport)
 			if (!dtt_connection_pending(first_path))
 				break;
 			tr_info(transport, "peer connection pending after socket check\n");
+			pending = true;
 		}
 
 retry:
 		s = NULL;
-		err = dtt_accept_connection(transport, &s, &connect_to_path, nowait);
+		err = dtt_accept_connection(transport, &s, &connect_to_path, pending, nowait);
+		pending = false;
 		if (s)
 			nowait = false;
 		if (err < 0 && err != -EAGAIN)
@@ -1459,6 +1466,7 @@ randomize:
 		ok = dtt_connection_established(transport, &dsocket, &csocket, &first_path);
 		if (ok && dtt_connection_pending(first_path)) {
 			tr_info(transport, "peer connection pending after socket check\n");
+			pending = true;
 			goto retry;
 		}
 	} while (!ok);
