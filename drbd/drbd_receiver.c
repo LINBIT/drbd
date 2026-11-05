@@ -9676,7 +9676,7 @@ static void nested_twopc_abort(struct drbd_resource *resource, struct twopc_requ
 	for_each_connection_ref(connection, im, resource) {
 		u64 mask = NODE_MASK(connection->peer_node_id);
 		if (reach_immediately & mask)
-			conn_send_twopc_request(connection, request);
+			conn_send_twopc_request(connection, request, &resource->twopc);
 	}
 }
 
