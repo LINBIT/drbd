@@ -2322,9 +2322,12 @@ handshake_found:
 			nr_negotiating++;
 
 		/* Prevent promote when there is no quorum and
-		 * prevent graceful disconnect/detach that would kill quorum
+		 * prevent graceful disconnect/detach that would kill quorum.
+		 * A quorum loss the lost-peer change reports is left to on-no-quorum.
 		 */
-		if ((role[OLD] == R_SECONDARY || device->have_quorum[OLD]) &&
+		if ((role[OLD] == R_SECONDARY ||
+		     (device->have_quorum[OLD] &&
+		      !(resource->state_change_flags & CS_LOST_PEER))) &&
 		    role[NEW] == R_PRIMARY && !device->have_quorum[NEW]) {
 			struct quorum_info qi;
 
@@ -7046,7 +7049,8 @@ static enum drbd_state_rv twopc_after_lost_peer(struct drbd_resource *resource,
 		.mask = { },
 		.val = { },
 		.target_node_id = -1,
-		.flags = flags | (resource->res_opts.quorum != QOU_OFF ? CS_FORCE_RECALC : 0),
+		.flags = flags | CS_LOST_PEER |
+			(resource->res_opts.quorum != QOU_OFF ? CS_FORCE_RECALC : 0),
 		.change_local_state_last = false,
 	};
 

@@ -47,6 +47,7 @@ enum chg_state_flags {
 	CS_FS_IGN_OPENERS = 1 << 17, /* force demote, ignore openers */
 	CS_FORCE_ROLE    = 1 << 18, /* drbd_set_role(): the user forces the role change */
 	CS_NO_SIGNALS    = 1 << 19, /* implicit change: ignore the caller's signals */
+	CS_LOST_PEER     = 1 << 20, /* twopc_after_lost_peer(): recomputes, requests nothing */
 };
 
 void drbd_resume_al(struct drbd_device *device);
