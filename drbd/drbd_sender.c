@@ -155,6 +155,8 @@ int drbd_unmerge_discard(struct drbd_peer_request *peer_req_main, struct list_he
 		if (!drbd_peer_request_is_merged(peer_req, main_sector, main_sector_end))
 			break;
 
+		/* The merged discard covered this request: so did its failure. */
+		peer_req->flags |= peer_req_main->flags & EE_WAS_ERROR;
 		merged_count++;
 		list_add_tail(&peer_req->w.list, list);
 	}
