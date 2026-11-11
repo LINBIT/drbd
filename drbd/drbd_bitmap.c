@@ -489,6 +489,18 @@ static inline unsigned long last_bit_on_page(struct drbd_bitmap *bitmap,
 	return (bit | 31) + ((word32_in_page(-(word + 1)) / bitmap->bm_max_peers) << 5);
 }
 
+/* The first bit of slot @bitmap_index whose word is on page @page or later. */
+static inline unsigned long first_bit_on_page(struct drbd_bitmap *bitmap,
+					      unsigned int bitmap_index,
+					      unsigned long page)
+{
+	unsigned long word = page << (PAGE_SHIFT - 2);
+	unsigned long row = word > bitmap_index ?
+		DIV_ROUND_UP(word - bitmap_index, bitmap->bm_max_peers) : 0;
+
+	return row << 5;
+}
+
 static inline unsigned long bit_to_page_interleaved(struct drbd_bitmap *bitmap,
 						    unsigned int bitmap_index,
 						    unsigned long bit)
@@ -1055,41 +1067,40 @@ int drbd_bm_resize(struct drbd_device *device, sector_t capacity, bool set_new_b
 	/* without holding the spinlock! Setting many bits is time-consuming */
 	if (growing) {
 		unsigned int bitmap_index;
-		unsigned long first_bit_last_page = 0;
-
-		if (set_new_bits && want > have)
-			first_bit_last_page = ((want - 1) *
-				(PAGE_SIZE / sizeof(u32)) / b->bm_max_peers) << 5;
 
 		for (bitmap_index = 0; bitmap_index < b->bm_max_peers; bitmap_index++) {
 			unsigned long bm_set = b->bm_set[bitmap_index];
 
 			if (set_new_bits) {
-				/* Set bits in the tail of the last existing
-				 * page [obits, page_end).  New pages are
-				 * __GFP_ZERO and get bulk-filled below.
-				 * When obits == 0 all pages are new, so we
-				 * skip this.
+				/* Set the new bits whose words are on the
+				 * existing pages: [obits, first bit on page
+				 * have). The 64-bit padding of the old last
+				 * row may reach onto the next page, so this
+				 * can span two pages. When obits == 0 all
+				 * pages are new.
 				 */
 				if (obits) {
-					unsigned long page_end =
-						last_bit_on_page(b, bitmap_index, obits);
+					unsigned long end = min(bits,
+						first_bit_on_page(b, bitmap_index, have));
 
-					if (page_end >= bits)
-						page_end = bits - 1;
-					bm_op(device, bitmap_index, obits, page_end,
-					      BM_OP_SET, NULL);
+					if (end > obits)
+						bm_op(device, bitmap_index, obits, end - 1,
+						      BM_OP_SET, NULL);
 				}
 				/* Set bits on the last new page per-peer;
 				 * bm_op() handles the partial last word
 				 * correctly.  Interior pages are bulk-filled
-				 * below.
+				 * below. bm_set is recounted at the end.
 				 */
-				if (want > have)
-					bm_op(device, bitmap_index,
-					      first_bit_last_page, bits - 1,
-					      BM_OP_SET, NULL);
-				bm_set += bits - obits;
+				if (want > have) {
+					unsigned long start =
+						first_bit_on_page(b, bitmap_index, want - 1);
+
+					if (start < bits)
+						bm_op(device, bitmap_index, start, bits - 1,
+						      BM_OP_SET, NULL);
+				}
+				continue;
 			} else if (obits) {
 				/* Clear stale bits in the tail of the last existing
 				 * page [obits, page_end).  obits is rarely
@@ -1100,14 +1111,16 @@ int drbd_bm_resize(struct drbd_device *device, sector_t capacity, bool set_new_b
 				 *
 				 * Newly allocated pages are __GFP_ZERO and need no
 				 * clearing.  When obits == 0 all pages are new, so
-				 * we skip this branch entirely.
+				 * we skip this branch entirely. As above, the range
+				 * can span two pages. The bits cleared here were
+				 * never counted: restore bm_set below.
 				 */
-				unsigned long page_end =
-					last_bit_on_page(b, bitmap_index, obits);
+				unsigned long end = min(bits,
+					first_bit_on_page(b, bitmap_index, have));
 
-				if (page_end >= bits)
-					page_end = bits - 1;
-				bm_op(device, bitmap_index, obits, page_end, BM_OP_CLEAR, NULL);
+				if (end > obits)
+					bm_op(device, bitmap_index, obits, end - 1,
+					      BM_OP_CLEAR, NULL);
 			}
 
 			b->bm_set[bitmap_index] = bm_set;
@@ -1143,7 +1156,11 @@ int drbd_bm_resize(struct drbd_device *device, sector_t capacity, bool set_new_b
 	}
 	if (opages != npages)
 		kvfree(opages);
-	if (!growing)
+	/* After setting new bits, count them: bits beyond obits on the old
+	 * last page may have been set already, from a shrink or the padding.
+	 * Every slot has a bit set then, so no slot is reported emptied.
+	 */
+	if (!growing || set_new_bits)
 		bm_count_bits(device);
 	drbd_info(device, "resync bitmap: bits=%lu words=%lu pages=%lu\n", bits, words, want);
 
