@@ -11530,17 +11530,33 @@ static int receive_sync_uuid(struct drbd_connection *connection, struct packet_i
 	return 0;
 }
 
+/* Aggregate num_4k little endian words of 4k bits (see drbd_bm_merge_lel())
+ * in place into num_4k >> scale words of bitmap granularity. Destination
+ * word n is built from source words n << scale and up, so it is only written
+ * after all of its sources were read.
+ *
+ * The result is ORed over the 4k word that was at index n. That marks extra
+ * blocks, but senders before the repeat_bits() fix left the native words
+ * 0 .. (1 << scale) - 1 unexpanded at the start of each packet, and only this
+ * keeps their bits.
+ */
 static void scale_bits(unsigned long *base, unsigned int num_4k, unsigned int scale)
 {
-	unsigned int bits = num_4k * BITS_PER_LONG;
-	unsigned int sbit;
+	unsigned int num = num_4k >> scale;
+	unsigned int n, sbit;
+	unsigned long dst;
 
 	if (scale == 0)
 		return;
 
-	for (sbit = 0; sbit < bits; sbit++)
-		if (test_bit(sbit, base))
-			__set_bit(sbit >> scale, base);
+	for (n = 0; n < num; n++) {
+		dst = base[n];
+		for (sbit = (n * BITS_PER_LONG) << scale;
+		     sbit < ((n + 1) * BITS_PER_LONG) << scale; sbit++)
+			if (test_bit_le(sbit, base))
+				__set_bit_le((sbit >> scale) - n * BITS_PER_LONG, &dst);
+		base[n] = dst;
+	}
 }
 
 /*

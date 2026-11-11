@@ -2202,25 +2202,28 @@ static int fill_bitmap_rle_bits(struct drbd_peer_device *peer_device,
 
 /* Repeat extracted bits by "peeling off" words from the end.
  * scale != 0 implies that repeat >= 2.
+ * The words are little endian (see drbd_bm_get_lel()).
+ * Each source word is copied before its destination words are written,
+ * so word 0 can be expanded in place, too.
  * Feel free to optimize ...
  */
 static void repeat_bits(unsigned long *base, unsigned long num, unsigned int scale)
 {
-	unsigned long *src, *dst;
 	unsigned int repeat = 1 << scale;
-	unsigned int n;
-	int sbit, dbit, i;
+	unsigned long src, dst;
+	unsigned int sbit, dbit, i;
+	long n;
 
-	for (n = num - 1; n > 0; n--) {
-		src = &base[n];
+	for (n = num - 1; n >= 0; n--) {
+		src = base[n];
 		for (i = 0; i < repeat; i++) {
-			dst = &base[n*repeat + i];
-			*dst = 0;
+			dst = 0;
 			for (dbit = 0; dbit < BITS_PER_LONG; dbit++) {
 				sbit = (i * BITS_PER_LONG + dbit) >> scale;
-				if (test_bit(sbit, src))
-					*dst |= 1UL << dbit;
+				if (test_bit_le(sbit, &src))
+					__set_bit_le(dbit, &dst);
 			}
+			base[n * repeat + i] = dst;
 		}
 	}
 }
