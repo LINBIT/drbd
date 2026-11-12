@@ -4416,6 +4416,10 @@ static bool conn_ov_running(struct drbd_connection *connection)
 static enum drbd_ret_code
 _check_net_options(struct drbd_connection *connection, struct net_conf *old_net_conf, struct net_conf *new_net_conf)
 {
+	if (new_net_conf->wire_protocol < DRBD_PROT_A ||
+	    new_net_conf->wire_protocol > DRBD_PROT_C)
+		return ERR_INVALID_REQUEST;
+
 	if (old_net_conf && connection->cstate[NOW] == C_CONNECTED && connection->agreed_pro_version < 100) {
 		if (new_net_conf->wire_protocol != old_net_conf->wire_protocol)
 			return ERR_NEED_APV_100;

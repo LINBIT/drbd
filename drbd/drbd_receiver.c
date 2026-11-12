@@ -7634,6 +7634,11 @@ static int receive_protocol(struct drbd_connection *connection, struct packet_in
 		integrity_alg[SHARED_SECRET_MAX - 1] = 0;
 	}
 
+	if (p_proto < DRBD_PROT_A || p_proto > DRBD_PROT_C) {
+		drbd_err(connection, "invalid protocol %d\n", p_proto);
+		goto disconnect;
+	}
+
 	if (pi->cmd != P_PROTOCOL_UPDATE) {
 		if (cf & CF_DRY_RUN)
 			set_bit(CONN_DRY_RUN, &connection->flags);
