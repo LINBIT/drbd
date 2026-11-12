@@ -585,11 +585,12 @@ static void tls_handshake_done(void *data, int status, key_serial_t peerid)
 	complete(&wait->done);
 }
 
-static int tls_init_hello(struct socket *sock, const char *peername,
+static int tls_init_hello(struct socket **sockp, const char *peername,
 			  key_serial_t keyring, key_serial_t privkey,
 			  key_serial_t certificate, tls_hello_func hello,
 			  struct tls_handshake_wait *tls_wait)
 {
+	struct socket *sock = *sockp;
 	int err;
 	struct tls_handshake_args tls_args = {
 			.ta_sock = sock,
@@ -601,8 +602,11 @@ static int tls_init_hello(struct socket *sock, const char *peername,
 			.ta_my_cert = certificate,
 	};
 
-	if (IS_ERR(sock_alloc_file(sock, O_NONBLOCK, NULL)))
+	/* On failure, sock_alloc_file() releases the socket. */
+	if (IS_ERR(sock_alloc_file(sock, O_NONBLOCK, NULL))) {
+		*sockp = NULL;
 		return -EIO;
+	}
 
 	tls_wait->sk = sock->sk;
 
@@ -1431,7 +1435,7 @@ randomize:
 		dsocket_tls_wait.done = COMPLETION_INITIALIZER_ONSTACK(dsocket_tls_wait.done);
 
 		err = tls_init_hello(
-			csocket, peername, tls_keyring, tls_privkey, tls_certificate,
+			&csocket, peername, tls_keyring, tls_privkey, tls_certificate,
 			csocket_is_server ? tls_server_hello_x509 : tls_client_hello_x509,
 			&csocket_tls_wait);
 		if (err < 0) {
@@ -1441,7 +1445,7 @@ randomize:
 		}
 
 		err = tls_init_hello(
-			dsocket, peername, tls_keyring, tls_privkey, tls_certificate,
+			&dsocket, peername, tls_keyring, tls_privkey, tls_certificate,
 			dsocket_is_server ? tls_server_hello_x509 : tls_client_hello_x509,
 			&dsocket_tls_wait);
 		if (err < 0) {
