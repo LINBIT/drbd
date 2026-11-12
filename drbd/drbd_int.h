@@ -3110,7 +3110,7 @@ static inline sector_t drbd_md_ss(struct drbd_backing_dev *bdev)
 		return (drbd_get_capacity(bdev->backing_bdev) & ~7ULL) - 8;
 
 	/* external, some index; this is the old fixed size layout */
-	return (128 << 20 >> 9) * bdev->md.meta_dev_idx;
+	return (sector_t)(128 << 20 >> 9) * bdev->md.meta_dev_idx;
 }
 
 void drbd_queue_work(struct drbd_work_queue *, struct drbd_work *);
