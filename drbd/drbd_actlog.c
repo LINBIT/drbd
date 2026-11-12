@@ -1128,6 +1128,16 @@ unsigned long drbd_set_all_out_of_sync(struct drbd_device *device, int src_node_
 	return __drbd_set_sync(device, sector, size, -1, -1, false, src_node_id);
 }
 
+/* Resync data a sync target forwards to us is a placeholder too. */
+unsigned long drbd_set_forwarded_out_of_sync(struct drbd_peer_device *peer_device,
+					     sector_t sector, int size)
+{
+	if (peer_device->bitmap_index == -1 || size <= 0)
+		return 0;
+	return __drbd_set_sync(peer_device->device, sector, size, -1,
+			       1UL << peer_device->bitmap_index, false, -1);
+}
+
 /* Do the bits standing toward this peer decide a reconcile at equal current
  * UUIDs? They do when the setter had a reason to believe the peer lacks the
  * blocks, and they do when they are placeholders that nothing can retire any

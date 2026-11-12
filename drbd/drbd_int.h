@@ -3038,6 +3038,8 @@ bool drbd_lazy_bitmap_update_due(struct drbd_peer_device *peer_device);
 bool drbd_bitmap_slot_decides(struct drbd_peer_device *peer_device);
 unsigned long drbd_set_all_out_of_sync(struct drbd_device *device, int src_node_id,
 			     sector_t sector, int size);
+unsigned long drbd_set_forwarded_out_of_sync(struct drbd_peer_device *peer_device,
+					     sector_t sector, int size);
 unsigned long drbd_set_sync(struct drbd_device *device, sector_t sector, int size,
 		  unsigned long bits, unsigned long mask);
 
