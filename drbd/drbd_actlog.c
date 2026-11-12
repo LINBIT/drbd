@@ -217,6 +217,13 @@ bool drbd_al_active(struct drbd_device *device, sector_t sector, unsigned int si
 	unsigned enr;
 	bool active = false;
 
+	/* Some callers run after the local reference of their read is gone.
+	 * Without a backing device there is no activity log, and nothing in
+	 * it can be active.
+	 */
+	if (!get_ldev_if_state(device, D_DETACHING))
+		return false;
+
 	spin_lock_irq(&device->al_lock);
 	for (enr = first; enr <= last; enr++) {
 		struct lc_element *al_ext;
@@ -227,6 +234,7 @@ bool drbd_al_active(struct drbd_device *device, sector_t sector, unsigned int si
 		}
 	}
 	spin_unlock_irq(&device->al_lock);
+	put_ldev(device);
 
 	return active;
 }
