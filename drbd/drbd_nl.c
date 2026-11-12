@@ -6305,9 +6305,21 @@ static int drbd_adm_invalidate(struct sk_buff *skb, struct genl_info *info)
 		}
 
 		if (inv.sync_from_peer_node_id != -1) {
-			struct drbd_connection *connection =
-				drbd_connection_by_node_id(resource, inv.sync_from_peer_node_id);
-			sync_from_peer_device = conn_peer_device(connection, device->vnr);
+			struct drbd_connection *connection;
+
+			rcu_read_lock();
+			connection = drbd_connection_by_node_id(resource,
+								inv.sync_from_peer_node_id);
+			if (connection)
+				sync_from_peer_device = conn_peer_device(connection, device->vnr);
+			rcu_read_unlock();
+			if (!sync_from_peer_device) {
+				retcode = ERR_INVALID_PEER_NODE_ID;
+				drbd_msg_sprintf_info(adm_ctx.reply_skb,
+						      "no peer for sync-from-peer-node-id %d",
+						      inv.sync_from_peer_node_id);
+				goto out_no_resume;
+			}
 		}
 
 		if (!inv.reset_bitmap && sync_from_peer_device &&
