@@ -42,6 +42,15 @@ typedef gfp_t;
 
 @@
 @@
+- static void tls_cancel_hello(...) { ... }
+
+@@
+expression w;
+@@
+- tls_cancel_hello(w);
+
+@@
+@@
 - static void dtt_control_data_ready_work(...) { ... }
 
 @@
