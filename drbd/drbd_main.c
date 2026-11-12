@@ -6808,7 +6808,7 @@ found:
 		return false;
 
 	if (from_id != node_id1 &&
-	    peer_md[node_id1].bitmap_uuid != peer_bm_uuid) {
+	    (peer_md[node_id1].bitmap_uuid & ~UUID_PRIMARY) != peer_bm_uuid) {
 		err = copy_bitmap(peer_device, from_id, node_id1);
 		if (err)
 			return err;
@@ -6816,7 +6816,7 @@ found:
 
 	}
 	if (from_id != node_id2 &&
-	    peer_md[node_id2].bitmap_uuid != peer_bm_uuid) {
+	    (peer_md[node_id2].bitmap_uuid & ~UUID_PRIMARY) != peer_bm_uuid) {
 		err = copy_bitmap(peer_device, from_id, node_id2);
 		if (err)
 			return err;
