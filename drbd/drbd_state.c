@@ -7611,12 +7611,14 @@ bool drbd_res_data_accessible(struct drbd_resource *resource)
 	struct drbd_device *device;
 	int vnr;
 
+	rcu_read_lock();
 	idr_for_each_entry(&resource->devices, device, vnr) {
 		if (drbd_data_accessible(device, NOW)) {
 			data_accessible = true;
 			break;
 		}
 	}
+	rcu_read_unlock();
 
 	return data_accessible;
 }
