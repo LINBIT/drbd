@@ -3976,7 +3976,6 @@ struct drbd_resource *drbd_create_resource(const char *name,
 	drbd_init_workqueue(&resource->work);
 	drbd_thread_init(resource, &resource->worker, drbd_worker, "worker");
 	spin_lock_init(&resource->current_tle_lock);
-	drbd_debugfs_resource_add(resource);
 	resource->cached_min_aggreed_protocol_version = drbd_protocol_version_min;
 	/* members is a bit mask of the "seen" nodes in this resource.
 	 * In drbd8 compatibility mode, we only have one peer, so we can
@@ -3990,14 +3989,18 @@ struct drbd_resource *drbd_create_resource(const char *name,
 
 
 	if (set_resource_options(resource, res_opts, "create-resource"))
-		goto fail_free_name;
+		goto fail_free_cpumask;
 
+	drbd_debugfs_resource_add(resource);
 	drbd_thread_start(&resource->worker);
 
 	list_add_tail_rcu(&resource->resources, &drbd_resources);
 
 	return resource;
 
+fail_free_cpumask:
+	kref_debug_destroy(&resource->kref_debug);
+	free_cpumask_var(resource->cpu_mask);
 fail_free_name:
 	kfree(resource->name);
 fail_free_resource:
