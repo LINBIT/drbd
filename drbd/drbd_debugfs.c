@@ -1923,8 +1923,12 @@ static int peer_device_ ## name ## _open(struct inode *inode, struct file *file)
 static int peer_device_ ## name ## _release(struct inode *inode, struct file *file)\
 {										\
 	struct drbd_peer_device *peer_device = inode->i_private;		\
-	kref_put(&peer_device->connection->kref, drbd_destroy_connection);	\
-	kref_put(&peer_device->device->kref, drbd_destroy_device);		\
+	struct drbd_connection *connection = peer_device->connection;		\
+	struct drbd_device *device = peer_device->device;			\
+										\
+	/* The last connection reference may free peer_device. */		\
+	kref_put(&connection->kref, drbd_destroy_connection);			\
+	kref_put(&device->kref, drbd_destroy_device);				\
 	return single_release(inode, file);					\
 }										\
 static const struct file_operations peer_device_ ## name ## _fops = {		\
