@@ -248,6 +248,9 @@ int main(int argc, char **argv)
 	patch(1, "ktime_to_timespec64", true, false,
 	      COMPAT_HAVE_KTIME_TO_TIMESPEC64, "present");
 
+	patch(1, "debugfs_file_get", true, false,
+	      COMPAT_HAVE_DEBUGFS_FILE_GET, "present");
+
 	patch(1, "d_inode", true, false,
 	      COMPAT_HAVE_D_INODE, "present");
 
