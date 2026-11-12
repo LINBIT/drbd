@@ -4531,8 +4531,10 @@ static void send_role_to_all_peers(struct drbd_state_change *state_change)
 			/* Before DRBD 9, the role is a device attribute
 			 * instead of a resource attribute. */
 			for (n_device = 0; n_device < state_change->n_devices; n_device++) {
+				unsigned int n = n_device * state_change->n_connections +
+						 n_connection;
 				struct drbd_peer_device *peer_device =
-					state_change->peer_devices[n_connection].peer_device;
+					state_change->peer_devices[n].peer_device;
 				union drbd_state state =
 					state_change_word(state_change, n_device, n_connection, NEW);
 
