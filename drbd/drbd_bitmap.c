@@ -1236,6 +1236,8 @@ void drbd_bm_get_lel(struct drbd_peer_device *peer_device, size_t offset, size_t
 {
 	unsigned long start, end;
 
+	/* bm_op() writes 32-bit words up to bm_bits only; zero the rest of the last long */
+	memset(buffer, 0, number * sizeof(*buffer));
 	start = offset * BITS_PER_LONG;
 	end = start + number * BITS_PER_LONG - 1;
 	bm_op(peer_device->device, peer_device->bitmap_index, start, end, BM_OP_EXTRACT, (__le32 *)buffer);
