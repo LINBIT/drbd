@@ -8731,6 +8731,7 @@ static int drbd_adm_rename_resource(struct sk_buff *skb, struct genl_info *info)
 {
 	struct drbd_config_context adm_ctx;
 	struct drbd_resource *resource;
+	struct drbd_connection *connection;
 	struct drbd_device *device;
 	struct rename_resource_info rename_resource_info;
 	struct rename_resource_parms parms = { };
@@ -8740,14 +8741,27 @@ static int drbd_adm_rename_resource(struct sk_buff *skb, struct genl_info *info)
 	int err;
 	int vnr;
 
-	mutex_lock(&resources_mutex);
 	retcode = drbd_adm_prepare(&adm_ctx, skb, info, DRBD_ADM_NEED_RESOURCE);
-	if (!adm_ctx.reply_skb) {
-		mutex_unlock(&resources_mutex);
+	if (!adm_ctx.reply_skb)
 		return retcode;
-	}
 
 	resource = adm_ctx.resource;
+
+	/*
+	 * adm_mutex keeps new-connection and del-connection out, so that
+	 * every connection that may still log gets the new log_prefix.
+	 * It nests outside of resources_mutex.
+	 */
+	if (mutex_lock_interruptible(&resource->adm_mutex)) {
+		retcode = ERR_INTR;
+		goto out_no_adm_mutex;
+	}
+	mutex_lock(&resources_mutex);
+
+	if (test_bit(R_UNREGISTERED, &resource->flags)) {
+		retcode = ERR_RES_NOT_KNOWN;
+		goto out;
+	}
 
 	err = rename_resource_parms_from_attrs(&parms, info);
 	if (err) {
@@ -8785,6 +8799,9 @@ static int drbd_adm_rename_resource(struct sk_buff *skb, struct genl_info *info)
 	}
 	old_res_name = resource->name;
 	resource->name = new_res_name;
+	/* tr_printk() prints transport->log_prefix, a copy of the name pointer */
+	for_each_connection(connection, resource)
+		connection->transport.log_prefix = new_res_name;
 	kvfree_rcu_mightsleep(old_res_name);
 
 	drbd_debugfs_resource_rename(resource, new_res_name);
@@ -8795,6 +8812,8 @@ static int drbd_adm_rename_resource(struct sk_buff *skb, struct genl_info *info)
 
 out:
 	mutex_unlock(&resources_mutex);
+	mutex_unlock(&resource->adm_mutex);
+out_no_adm_mutex:
 	drbd_adm_finish(&adm_ctx, info, retcode);
 	return 0;
 }
