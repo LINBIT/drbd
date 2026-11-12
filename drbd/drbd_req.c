@@ -288,10 +288,20 @@ static void drbd_req_done(struct drbd_request *req)
 		return;
 	}
 
-	/* finally remove the request from the conflict detection
-	 * respective block_id verification interval tree. */
-	if (s & RQ_WRITE && !drbd_interval_empty(&req->i))
-		drbd_remove_request_interval(&device->requests, req);
+	/*
+	 * finally remove the request from the conflict detection
+	 * respective block_id verification interval tree.
+	 * A write whose interval never got INTERVAL_BACKING_COMPLETED
+	 * (postponed because IO was suspended, or no local bio) still
+	 * blocks resync reads. Release them here, or they wait for ever
+	 * once it is gone.
+	 */
+	if (s & RQ_WRITE && !drbd_interval_empty(&req->i)) {
+		spin_lock(&device->interval_lock); /* local irq already disabled */
+		drbd_remove_interval(&device->requests, &req->i);
+		drbd_release_conflicts(device, &req->i);
+		spin_unlock(&device->interval_lock);
+	}
 
 	/* There is a special case:
 	 * we may notice late that IO was suspended, or that we may not
