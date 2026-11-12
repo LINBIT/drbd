@@ -11311,7 +11311,10 @@ static int receive_out_of_sync(struct drbd_connection *connection, struct packet
 			mod_timer(&peer_device->resync_timer, jiffies + 1);
 	}
 
-	drbd_set_out_of_sync(peer_device, sector, be32_to_cpu(p->blksize));
+	if (peer_device->disk_state[NOW] == D_INCONSISTENT)
+		drbd_set_forwarded_out_of_sync(peer_device, sector, be32_to_cpu(p->blksize));
+	else
+		drbd_set_out_of_sync(peer_device, sector, be32_to_cpu(p->blksize));
 
 	spin_unlock_bh(&peer_device->resync_next_bit_lock);
 
