@@ -333,18 +333,21 @@ static void drbd_req_done(struct drbd_request *req)
 			if (!(req->net_rq_state[peer_device->node_id] & RQ_NET_PENDING_OOS))
 				continue;
 
-			if (s & RQ_POSTPONED) {
-				drbd_err(device, "%s: Logic BUG RQ_NET_PENDING_OOS|RQ_POSTPONED\n",
-						__func__);
-				continue;
-			}
-
 			/*
 			 * As an optimization, we only send out-of-sync if we
 			 * set some bit for this peer. If we are not
 			 * replicating to this peer and the same block(s) are
 			 * overwritten several times, the peer only needs to be
 			 * informed of the first change.
+			 *
+			 * A write a sync target answered with P_RETRY_WRITE
+			 * (RQ_POSTPONED) takes the same path: it may have set
+			 * bits above, and then its retry finds them set and
+			 * skips the notification. The out-of-sync send does
+			 * not use master_bio, which by then belongs to the
+			 * retry. Leaving this peer unresolved would hold
+			 * oos_send_ref, and with it every later write, until
+			 * this peer disconnects.
 			 */
 			if (peer_device->bitmap_index != -1 &&
 					test_bit(peer_device->bitmap_index, &modified_mask))
