@@ -927,7 +927,8 @@ static int drbd_rs_controller(struct drbd_peer_device *peer_device, u64 sect_in,
 			want = pdc->c_fill_target;
 		} else {
 			u64 tmp = sect_in * pdc->c_delay_target * NSEC_PER_SEC;
-			do_div(tmp, (duration_ns * 10));
+			/* duration_ns * 10 can exceed 32 bits: no do_div() */
+			tmp = div64_u64(tmp, duration_ns * 10);
 			want = tmp;
 		}
 	}
