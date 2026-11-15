@@ -1711,9 +1711,9 @@ static int scnprintf_resync_suspend_flags(char *buffer, size_t size,
 	return b - buffer;
 }
 
-static int scnprintf_io_suspend_flags(char *buffer, size_t size,
-				      struct drbd_resource *resource,
-				      enum which_state which)
+int scnprintf_io_suspend_flags(char *buffer, size_t size,
+			       struct drbd_resource *resource,
+			       enum which_state which)
 {
 	char *b = buffer, *end = buffer + size;
 

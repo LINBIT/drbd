@@ -5828,6 +5828,7 @@ static int receive_flush_requests(struct drbd_connection *connection, struct pac
 	connection->flush_requests_dagtag = flush_requests_dagtag;
 	connection->flush_sequence = flush_sequence;
 	connection->flush_forward_sent_mask = 0;
+	connection->flush_held_logged = false;
 	spin_unlock_irq(&connection->primary_flush_lock);
 
 	/* Queue any request waiting for peer ack to be sent */
@@ -13602,6 +13603,15 @@ int drbd_receiver(struct drbd_thread *thi)
 
 /* ********* acknowledge sender ******** */
 
+static void drbd_log_flush_answer_held(struct drbd_connection *connection)
+{
+	char susp[40];
+
+	scnprintf_io_suspend_flags(susp, sizeof(susp), connection->resource, NOW);
+	drbd_info(connection, "Peer waits for our flush answer to end its resync; a write cannot complete while I/O is suspended (%s)\n",
+		  susp);
+}
+
 static void drbd_check_flush_dagtag_reached(struct drbd_connection *peer_ack_connection)
 {
 	struct drbd_resource *resource = peer_ack_connection->resource;
@@ -13621,9 +13631,21 @@ static void drbd_check_flush_dagtag_reached(struct drbd_connection *peer_ack_con
 		sent_mask = &flush_requests_connection->flush_forward_sent_mask;
 
 		if (!flush_sequence || /* Active flushes use non-zero sequence numbers */
-				*sent_mask & peer_ack_node_mask ||
-				last_peer_ack_dagtag_seen < flush_requests_dagtag) {
+				*sent_mask & peer_ack_node_mask) {
 			spin_unlock_irq(&flush_requests_connection->primary_flush_lock);
+			continue;
+		}
+
+		if (last_peer_ack_dagtag_seen < flush_requests_dagtag) {
+			bool held = peer_ack_connection == flush_requests_connection &&
+				!peer_ack_connection->flush_held_logged &&
+				resource_is_suspended(resource, NOW);
+
+			if (held)
+				peer_ack_connection->flush_held_logged = true;
+			spin_unlock_irq(&flush_requests_connection->primary_flush_lock);
+			if (held)
+				drbd_log_flush_answer_held(peer_ack_connection);
 			continue;
 		}
 

@@ -1448,6 +1448,8 @@ struct drbd_connection {
 	u64 flush_requests_dagtag;
 	u64 flush_sequence;
 	u64 flush_forward_sent_mask;
+	/* We logged that suspended I/O holds our answer to this flush */
+	bool flush_held_logged;
 
 	/* For handling forwarded flushes. On connection to initiator node. */
 	spinlock_t flush_ack_lock;
