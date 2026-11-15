@@ -90,6 +90,7 @@ enum sync_rule {
 	RULE_BITMAP_PEER_OTHER,
 	RULE_BITMAP_SELF,
 	RULE_BITMAP_SELF_OTHER,
+	RULE_SOURCE_SLOT_SUPERSET,
 	RULE_BITMAP_BOTH,
 	RULE_HISTORY_PEER,
 	RULE_HISTORY_SELF,
@@ -117,6 +118,7 @@ static const char * const sync_rule_names[] = {
 	[RULE_BITMAP_PEER_OTHER] = "bitmap-peer-other",
 	[RULE_BITMAP_SELF] = "bitmap-self",
 	[RULE_BITMAP_SELF_OTHER] = "bitmap-self-other",
+	[RULE_SOURCE_SLOT_SUPERSET] = "source-slot-superset",
 	[RULE_BITMAP_BOTH] = "bitmap-both",
 	[RULE_HISTORY_PEER] = "history-peer",
 	[RULE_HISTORY_SELF] = "history-self",
@@ -6380,6 +6382,52 @@ static int find_common_lost_primary_node_id(struct drbd_connection *self)
 	return found;
 }
 
+/* Did the owner of @history leave @bitmap_uuid before it left @current_uuid?
+ * Only the newest @ordered entries are in the order in which the owner left
+ * them; newest first.
+ */
+static bool retired_before(const u64 *history, u32 ordered, u64 bitmap_uuid, u64 current_uuid)
+{
+	int bitmap_pos = -1, current_pos = -1;
+	int i;
+
+	bitmap_uuid &= ~UUID_PRIMARY;
+	current_uuid &= ~UUID_PRIMARY;
+	if (bitmap_uuid == 0 || bitmap_uuid == current_uuid)
+		return false;
+
+	for (i = 0; i < ordered && i < HISTORY_UUIDS; i++) {
+		u64 h = history[i] & ~UUID_PRIMARY;
+
+		if (h == bitmap_uuid)
+			bitmap_pos = i;
+		if (h == current_uuid)
+			current_pos = i;
+	}
+
+	return current_pos >= 0 && bitmap_pos > current_pos;
+}
+
+/* The sync source's bitmap UUID for the target names a UUID the source left
+ * before it left the target's current UUID. The bits of that slot cover what
+ * the source changed since the older UUID, which includes what the target lacks.
+ */
+static bool source_slot_covers_target(struct drbd_peer_device *peer_device, bool source)
+{
+	struct drbd_device *device = peer_device->device;
+	const int my_node_id = device->resource->res_opts.node_id;
+
+	/* A DRBD 8.4 peer sends no count, so it cannot apply the rule as sync target */
+	if (peer_device->connection->agreed_pro_version < 110)
+		return false;
+	if (source)
+		return retired_before(device->ldev->md.history_uuids,
+				      device->ldev->md.history_ordered,
+				      drbd_bitmap_uuid(peer_device), peer_device->current_uuid);
+	return retired_before(peer_device->history_uuids, peer_device->history_ordered,
+			      peer_device->bitmap_uuids[my_node_id], drbd_current_uuid(device));
+}
+
 static enum sync_strategy drbd_uuid_compare(struct drbd_peer_device *peer_device,
 			     enum sync_rule *rule, int *peer_node_id)
 {
@@ -6607,10 +6655,18 @@ static enum sync_strategy drbd_uuid_compare(struct drbd_peer_device *peer_device
 	peers_current_in_my_history = uuid_in_my_history(device, peer);
 
 	if (my_current_in_peers_history && !peers_current_in_my_history) {
+		if (source_slot_covers_target(peer_device, false)) {
+			*rule = RULE_SOURCE_SLOT_SUPERSET;
+			return SYNC_TARGET_USE_BITMAP;
+		}
 		*rule = RULE_HISTORY_PEER;
 		return SYNC_TARGET_SET_BITMAP;
 	}
 	if (!my_current_in_peers_history && peers_current_in_my_history) {
+		if (source_slot_covers_target(peer_device, true)) {
+			*rule = RULE_SOURCE_SLOT_SUPERSET;
+			return SYNC_SOURCE_USE_BITMAP;
+		}
 		*rule = RULE_HISTORY_SELF;
 		return SYNC_SOURCE_SET_BITMAP;
 	}
