@@ -6212,11 +6212,9 @@ uuid_fixup_resync_end(struct drbd_peer_device *peer_device, enum sync_rule *rule
 		    (drbd_history_uuid(device, 0) & ~UUID_PRIMARY) ==
 		    (peer_device->history_uuids[0] & ~UUID_PRIMARY)) {
 			struct drbd_peer_md *peer_md = &device->ldev->md.peers[peer_device->node_id];
-			u64 previous_bitmap_uuid = peer_md->bitmap_uuid;
 
 			drbd_info(device, "was SyncSource, missed the resync finished event, corrected myself:\n");
 			drbd_set_peer_bitmap_uuid(peer_md, 0, 0);
-			_drbd_uuid_push_history(device, previous_bitmap_uuid);
 
 			drbd_uuid_dump_self(peer_device,
 					    device->disk_state[NOW] >= D_NEGOTIATING ? drbd_bm_total_weight(peer_device) : 0, 0);
@@ -6245,6 +6243,7 @@ uuid_fixup_resync_end(struct drbd_peer_device *peer_device, enum sync_rule *rule
 			for (i = ARRAY_SIZE(peer_device->history_uuids) - 1; i > 0; i--)
 				peer_device->history_uuids[i] = peer_device->history_uuids[i - 1];
 			peer_device->history_uuids[i] = peer_device->bitmap_uuids[node_id];
+			peer_device->history_ordered = 0;
 			peer_device->bitmap_uuids[node_id] = 0;
 
 			drbd_uuid_dump_peer(peer_device, peer_device->dirty_bits, peer_device->uuid_flags);
@@ -6288,6 +6287,7 @@ uuid_fixup_resync_start1(struct drbd_peer_device *peer_device, enum sync_rule *r
 			for (i = 0; i < ARRAY_SIZE(peer_device->history_uuids) - 1; i++)
 				peer_device->history_uuids[i] = peer_device->history_uuids[i + 1];
 			peer_device->history_uuids[i] = 0;
+			peer_device->history_ordered = 0;
 
 			drbd_info(device, "Lost last syncUUID packet, corrected:\n");
 			drbd_uuid_dump_peer(peer_device, peer_device->dirty_bits, peer_device->uuid_flags);
@@ -7606,11 +7606,9 @@ static enum sync_strategy drbd_sync_handshake(struct drbd_peer_device *peer_devi
 			if (peer_disk_state != D_UP_TO_DATE) {
 				struct drbd_peer_md *peer_md =
 					&device->ldev->md.peers[peer_device->node_id];
-				u64 previous = peer_md->bitmap_uuid;
 
-				if (previous) {
+				if (peer_md->bitmap_uuid) {
 					drbd_set_peer_bitmap_uuid(peer_md, 0, 0);
-					_drbd_uuid_push_history(device, previous);
 					drbd_md_mark_dirty(device);
 				}
 				drbd_info(peer_device,
@@ -8803,6 +8801,7 @@ static int receive_uuids(struct drbd_connection *connection, struct packet_info 
 		peer_device->history_uuids[i] = be64_to_cpu(p->history_uuids[i]);
 	for (; i < ARRAY_SIZE(peer_device->history_uuids); i++)
 		peer_device->history_uuids[i] = 0;
+	peer_device->history_ordered = 0;
 	peer_device->dirty_bits = be64_to_cpu(p->dirty_bits);
 	peer_device->uuid_flags = be64_to_cpu(p->uuid_flags) | UUID_FLAG_STABLE;
 	set_bit(UUIDS_RECEIVED, peer_device->flags);
@@ -8880,6 +8879,10 @@ static int receive_uuids110(struct drbd_connection *connection, struct packet_in
 		not_allocated = peer_device->uuid_flags >> UUID_FLAG_UNALLOC_SHIFT;
 		peer_device->uuid_flags &= ~UUID_FLAG_UNALLOC_MASK;
 	}
+	peer_device->history_ordered =
+		min_t(u32, (peer_device->uuid_flags & UUID_FLAG_HISTORY_ORDERED_MASK) >>
+		      UUID_FLAG_HISTORY_ORDERED_SHIFT, HISTORY_UUIDS);
+	peer_device->uuid_flags &= ~UUID_FLAG_HISTORY_ORDERED_MASK;
 
 	pos = 0;
 	for (i = 0; i < ARRAY_SIZE(peer_device->bitmap_uuids); i++) {

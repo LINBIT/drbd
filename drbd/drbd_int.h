@@ -993,6 +993,8 @@ struct drbd_md {
 
 	struct drbd_peer_md peers[DRBD_NODE_ID_MAX];
 	u64 history_uuids[HISTORY_UUIDS];
+	/* The newest history_ordered entries are current UUIDs this node left, in that order */
+	u32 history_ordered;
 	/* Current UUIDs this node left since attach, oldest first. Not on disk. */
 	u64 retired_uuids[DRBD_RETIRED_UUIDS];
 	unsigned int retired_count;
@@ -1803,6 +1805,7 @@ struct drbd_peer_device {
 	u64 current_uuid;
 	u64 bitmap_uuids[DRBD_PEERS_MAX];
 	u64 history_uuids[HISTORY_UUIDS];
+	u32 history_ordered; /* how many of the newest history_uuids the peer vouches for */
 	u64 dirty_bits;
 	u64 uuid_flags;
 	u64 uuid_node_mask; /* might be authoritative_nodes or weak_nodes */
@@ -2305,7 +2308,6 @@ void _drbd_uuid_set_bitmap(struct drbd_peer_device *peer_device, u64 val);
 void _drbd_uuid_set_current(struct drbd_device *device, u64 val);
 enum drbd_mint_outcome drbd_uuid_new_current(struct drbd_device *device, bool forced);
 void drbd_uuid_new_current_by_user(struct drbd_device *device);
-bool _drbd_uuid_push_history(struct drbd_device *device, u64 val);
 u64 _drbd_uuid_pull_history(struct drbd_peer_device *peer_device);
 void drbd_set_peer_bitmap_uuid(struct drbd_peer_md *peer_md, u64 bitmap_uuid, u64 dagtag);
 int drbd_day0_node_id(struct drbd_md *md, int exclude);
