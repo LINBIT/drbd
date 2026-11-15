@@ -4992,46 +4992,33 @@ void drbd_md_mark_dirty(struct drbd_device *device)
 		mod_timer(&device->md_sync_timer, jiffies + 5*HZ);
 }
 
-void _drbd_uuid_push_history(struct drbd_device *device, u64 val)
+/* Returns whether it added an entry */
+bool _drbd_uuid_push_history(struct drbd_device *device, u64 val)
 {
 	struct drbd_md *md = &device->ldev->md;
-	int node_id, i;
+	int i;
 
 	if (val == UUID_JUST_CREATED || val == 0)
-		return;
+		return false;
 
 	val &= ~UUID_PRIMARY;
 
 	if (val == (md->current_uuid & ~UUID_PRIMARY))
-		return;
-
-	/* day0 UUID: keep in history even if also held in a bitmap slot */
-	if (md->history_uuids[0] == 0) {
-		md->history_uuids[0] = val;
-		return;
-	}
-
-	for (node_id = 0; node_id < DRBD_NODE_ID_MAX; node_id++) {
-		if (node_id == md->node_id)
-			continue;
-		if (val == (md->peers[node_id].bitmap_uuid & ~UUID_PRIMARY))
-			return;
-	}
+		return false;
 
 	for (i = 0; i < ARRAY_SIZE(md->history_uuids); i++) {
 		if (md->history_uuids[i] == val)
-			return;
+			return false;
 	}
 
 	for (i = ARRAY_SIZE(md->history_uuids) - 1; i > 0; i--)
 		md->history_uuids[i] = md->history_uuids[i - 1];
 	md->history_uuids[i] = val;
+	return true;
 }
 
-u64 _drbd_uuid_pull_history(struct drbd_peer_device *peer_device)
+static u64 drbd_uuid_drop_newest_history(struct drbd_md *md)
 {
-	struct drbd_device *device = peer_device->device;
-	struct drbd_md *md = &device->ldev->md;
 	u64 first_history_uuid;
 	int i;
 
@@ -5041,6 +5028,11 @@ u64 _drbd_uuid_pull_history(struct drbd_peer_device *peer_device)
 	md->history_uuids[i] = 0;
 
 	return first_history_uuid;
+}
+
+u64 _drbd_uuid_pull_history(struct drbd_peer_device *peer_device)
+{
+	return drbd_uuid_drop_newest_history(&peer_device->device->ldev->md);
 }
 
 static int retired_uuid_pos(struct drbd_md *md, u64 uuid)
@@ -5363,7 +5355,7 @@ u64 drbd_weak_nodes_device(struct drbd_device *device)
 static enum drbd_mint_outcome __new_current_uuid_prepare(struct drbd_device *device, bool forced)
 {
 	u64 got_new_bitmap_uuid, val, old_current_uuid;
-	bool day0;
+	bool day0, pushed;
 	int err;
 
 	spin_lock_irq(&device->ldev->md.uuid_lock);
@@ -5384,15 +5376,17 @@ static enum drbd_mint_outcome __new_current_uuid_prepare(struct drbd_device *dev
 	old_current_uuid = device->ldev->md.current_uuid;
 	get_random_bytes(&val, sizeof(u64));
 	__drbd_uuid_set_current(device, val);
-	/* first bump: retire day0 into history (after __drbd_uuid_set_current) */
-	if (day0)
-		_drbd_uuid_push_history(device, old_current_uuid);
+	pushed = _drbd_uuid_push_history(device, old_current_uuid);
 	spin_unlock_irq(&device->ldev->md.uuid_lock);
 
 	/* get it to stable storage _now_ */
 	err = drbd_md_sync(device);
 	if (err) {
-		_drbd_uuid_set_current(device, old_current_uuid);
+		spin_lock_irq(&device->ldev->md.uuid_lock);
+		if (pushed)
+			drbd_uuid_drop_newest_history(&device->ldev->md);
+		__drbd_uuid_set_current(device, old_current_uuid);
+		spin_unlock_irq(&device->ldev->md.uuid_lock);
 		return MINT_FAILED;
 	}
 
@@ -6000,11 +5994,8 @@ static u64 __set_bitmap_slots(struct drbd_device *device, u64 bitmap_uuid, u64 d
 		if (!test_bit(__MDF_HAVE_BITMAP, &peer_md[node_id].flags))
 			continue;
 		if (peer_md[node_id].bitmap_uuid != bitmap_uuid) {
-			u64 previous_bitmap_uuid = peer_md[node_id].bitmap_uuid;
-			/* drbd_info(device, "XXX bitmap[node_id=%d] = %llX\n", node_id, bitmap_uuid); */
 			drbd_set_peer_bitmap_uuid(&peer_md[node_id], bitmap_uuid,
 					     device->resource->dagtag_sector);
-			_drbd_uuid_push_history(device, previous_bitmap_uuid);
 			drbd_md_mark_dirty(device);
 			modified |= NODE_MASK(node_id);
 		}
@@ -6488,7 +6479,6 @@ static bool advance_bitmap_uuid(struct drbd_peer_device *peer_device)
 
 	/* Not drbd_set_peer_bitmap_uuid(): the dagtag still says where the bits start */
 	peer_md->bitmap_uuid = md->retired_uuids[peer_pos];
-	_drbd_uuid_push_history(device, previous);
 	drbd_md_mark_dirty(device);
 	drbd_info(peer_device, "Advanced bitmap UUID from %016llX to %016llX\n",
 		  (unsigned long long)previous,
@@ -6534,12 +6524,10 @@ int drbd_uuid_detect_finished_resyncs(struct drbd_peer_device *peer_device)
 		    bm_to_peer != peer_current_uuid) {
 			if (peer_device->comm_bm_set == 0 && peer_device->dirty_bits == 0) {
 				int peer_node_id = peer_device->node_id;
-				u64 previous = peer_md[peer_node_id].bitmap_uuid;
 
 				drbd_info(peer_device,
 					"Missed end of resync as sync-source, no bits to sync\n");
 				drbd_set_peer_bitmap_uuid(&peer_md[peer_node_id], 0, 0);
-				_drbd_uuid_push_history(device, previous);
 				peer_device->comm_bitmap_uuid = 0;
 				drbd_md_mark_dirty(device);
 				if (peer_device->connection->agreed_pro_version < 124)
@@ -6572,7 +6560,6 @@ int drbd_uuid_detect_finished_resyncs(struct drbd_peer_device *peer_device)
 
 			if (current_equal) {
 				bool drained = false;
-				u64 previous_bitmap_uuid;
 
 				if (node_id != peer_device->node_id &&
 				    test_bit(__MDF_HAVE_BITMAP, &peer_md[node_id].flags) &&
@@ -6582,9 +6569,7 @@ int drbd_uuid_detect_finished_resyncs(struct drbd_peer_device *peer_device)
 						break;
 					drained = true;
 				}
-				previous_bitmap_uuid = peer_md[node_id].bitmap_uuid;
 				drbd_set_peer_bitmap_uuid(&peer_md[node_id], 0, 0);
-				_drbd_uuid_push_history(device, previous_bitmap_uuid);
 				if (node_id == peer_device->node_id)
 					drbd_print_uuids(peer_device, "updated UUIDs");
 				else if (test_bit(__MDF_HAVE_BITMAP, &peer_md[node_id].flags))
