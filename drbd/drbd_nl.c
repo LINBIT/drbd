@@ -6603,6 +6603,9 @@ static bool io_drained(struct drbd_device *device)
 
 	rcu_read_lock();
 	for_each_peer_device_rcu(peer_device, device) {
+		/* Writes kept for a lost peer complete only on resume or reconnect */
+		if (READ_ONCE(peer_device->connection->cstate[NOW]) < C_CONNECTED)
+			continue;
 		if (atomic_read(&peer_device->ap_pending_cnt)) {
 			drained = false;
 			break;
