@@ -1245,6 +1245,21 @@ void drbd_peer_maybe_confirm_rotated_gen(struct drbd_peer_device *peer_device,
 		clear_bit(CURRENT_UUID_UNCONFIRMED, peer_device->flags);
 }
 
+/*
+ * While I/O is suspended, a write made progress towards a peer that may wait
+ * for our answer to its flush request: see drbd_check_flush_dagtag_reached().
+ */
+static void recheck_flush_answer(struct drbd_connection *connection)
+{
+	struct drbd_resource *resource = connection->resource;
+
+	lockdep_assert_held(&resource->state_rwlock);
+
+	if (resource->cached_susp && READ_ONCE(connection->flush_sequence) &&
+	    connection->cstate[NOW] == C_CONNECTED)
+		queue_work(connection->ack_sender, &connection->peer_ack_work);
+}
+
 /* obviously this could be coded as many single functions
  * instead of one huge switch,
  * or by putting the code directly in the respective locations
@@ -1429,6 +1444,7 @@ void __req_mod(struct drbd_request *req, enum drbd_req_event what,
 				     RQ_NET_SENT|RQ_NET_OK);
 		else
 			mod_rq_state(req, m, peer_device, RQ_NET_QUEUED, RQ_NET_SENT);
+		recheck_flush_answer(peer_device->connection);
 		/* It is still not yet RQ_NET_DONE until the
 		 * corresponding epoch barrier got acked as well,
 		 * so we know what to dirty on connection loss. */
@@ -1490,9 +1506,11 @@ void __req_mod(struct drbd_request *req, enum drbd_req_event what,
 			 */
 			mod_rq_state(req, m, peer_device, RQ_NET_PENDING,
 				     RQ_NET_OK | RQ_COMPLETION_SUSP | RQ_UNCONF_GEN);
+			recheck_flush_answer(peer_device->connection);
 			break;
 		}
 		mod_rq_state(req, m, peer_device, RQ_NET_PENDING, RQ_NET_OK);
+		recheck_flush_answer(peer_device->connection);
 		break;
 
 	case NEG_ACKED:

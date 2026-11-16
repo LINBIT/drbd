@@ -13612,6 +13612,48 @@ static void drbd_log_flush_answer_held(struct drbd_connection *connection)
 		  susp);
 }
 
+/*
+ * True when each write up to @flush_dagtag left in the transfer log is acked by
+ * the peer on this connection, or is frozen and sent to it.
+ */
+static bool drbd_writes_reached_peer(struct drbd_connection *connection, u64 flush_dagtag)
+{
+	struct drbd_resource *resource = connection->resource;
+	int node_id = connection->peer_node_id;
+	struct drbd_request *req;
+	bool reached = false;
+
+	/* A reconnect requeues the kept writes under the write lock, so here
+	 * RQ_NET_SENT without RQ_NET_QUEUED means: sent on this connection.
+	 */
+	read_lock_irq(&resource->state_rwlock);
+	if (connection->cstate[NOW] != C_CONNECTED)
+		goto out;
+
+	reached = true;
+	rcu_read_lock();
+	list_for_each_entry_rcu(req, &resource->transfer_log, tl_requests) {
+		unsigned int local = READ_ONCE(req->local_rq_state);
+		unsigned int net = READ_ONCE(req->net_rq_state[node_id]);
+		bool frozen = local & RQ_COMPLETION_SUSP;
+
+		if (!(local & RQ_WRITE) || !req->i.size || req->dagtag_sector > flush_dagtag)
+			continue;
+
+		if (!(net & RQ_NET_OK) &&
+		    !(frozen && (net & (RQ_NET_SENT | RQ_NET_PENDING | RQ_NET_QUEUED)) ==
+				(RQ_NET_SENT | RQ_NET_PENDING))) {
+			reached = false;
+			break;
+		}
+	}
+	rcu_read_unlock();
+out:
+	read_unlock_irq(&resource->state_rwlock);
+
+	return reached;
+}
+
 static void drbd_check_flush_dagtag_reached(struct drbd_connection *peer_ack_connection)
 {
 	struct drbd_resource *resource = peer_ack_connection->resource;
@@ -13637,16 +13679,37 @@ static void drbd_check_flush_dagtag_reached(struct drbd_connection *peer_ack_con
 		}
 
 		if (last_peer_ack_dagtag_seen < flush_requests_dagtag) {
-			bool held = peer_ack_connection == flush_requests_connection &&
-				!peer_ack_connection->flush_held_logged &&
-				resource_is_suspended(resource, NOW);
+			bool reached, log;
 
-			if (held)
-				peer_ack_connection->flush_held_logged = true;
+			/* While I/O is suspended, a write that is not done
+			 * towards a lost peer stays in the transfer log and
+			 * holds back every later peer ack: a frozen write, or
+			 * one waiting for the lost peer's barrier ack. Our
+			 * answer follows the writes on the data stream, so
+			 * their having reached this peer is enough.
+			 */
 			spin_unlock_irq(&flush_requests_connection->primary_flush_lock);
-			if (held)
-				drbd_log_flush_answer_held(peer_ack_connection);
-			continue;
+			if (peer_ack_connection != flush_requests_connection ||
+			    !resource_is_suspended(resource, NOW))
+				continue;
+
+			reached = drbd_writes_reached_peer(peer_ack_connection,
+							   flush_requests_dagtag);
+
+			spin_lock_irq(&peer_ack_connection->primary_flush_lock);
+			if (flush_sequence != peer_ack_connection->flush_sequence ||
+			    *sent_mask & peer_ack_node_mask) {
+				spin_unlock_irq(&peer_ack_connection->primary_flush_lock);
+				continue;
+			}
+			if (!reached) {
+				log = !peer_ack_connection->flush_held_logged;
+				peer_ack_connection->flush_held_logged = true;
+				spin_unlock_irq(&peer_ack_connection->primary_flush_lock);
+				if (log)
+					drbd_log_flush_answer_held(peer_ack_connection);
+				continue;
+			}
 		}
 
 		*sent_mask |= peer_ack_node_mask;
