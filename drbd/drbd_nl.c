@@ -4375,38 +4375,30 @@ struct crypto {
 	struct crypto_shash *integrity_tfm;
 };
 
-static bool needs_key(struct crypto_shash *h)
-{
-	return h && (crypto_shash_get_flags(h) & CRYPTO_TFM_NEED_KEY);
-}
-
 /**
- * alloc_shash() - Allocate a keyed or unkeyed shash algorithm
+ * alloc_digest() - Allocate an unkeyed hash from the configuration
+ * @connection: Connection the hash is for
  * @tfm: Destination crypto_shash
- * @tfm_name: Which algorithm to use
- * @type: The functionality that the hash is used for
- * @must_unkeyed: If set, a check is included which ensures that the algorithm
- *           does not require a key
+ * @name: Which algorithm to use
+ * @option: The configuration option the algorithm is set with
  * @ctx: for sending detailed error description to user-space
  */
 static int
-alloc_shash(struct crypto_shash **tfm, char *tfm_name, const char *type, bool must_unkeyed,
-	    struct drbd_adm_ctx *ctx)
+alloc_digest(struct drbd_connection *connection, struct crypto_shash **tfm,
+	     const char *name, const char *option, struct drbd_adm_ctx *ctx)
 {
-	if (!tfm_name[0])
+	if (!name[0])
 		return 0;
 
-	*tfm = crypto_alloc_shash(tfm_name, 0, 0);
+	*tfm = drbd_alloc_digest(connection, name, option, false);
 	if (IS_ERR(*tfm)) {
-		drbd_adm_msg(ctx, "failed to allocate %s for %s\n", tfm_name, type);
+		if (PTR_ERR(*tfm) == -ENOKEY)
+			drbd_adm_msg(ctx,
+				     "may not use %s for %s. It requires an unkeyed algorithm\n",
+				     name, option);
+		else
+			drbd_adm_msg(ctx, "failed to allocate %s for %s\n", name, option);
 		*tfm = NULL;
-		return -EINVAL;
-	}
-
-	if (must_unkeyed && needs_key(*tfm)) {
-		drbd_adm_msg(ctx,
-			     "may not use %s for %s. It requires an unkeyed algorithm\n",
-			     tfm_name, type);
 		return -EINVAL;
 	}
 
@@ -4414,24 +4406,25 @@ alloc_shash(struct crypto_shash **tfm, char *tfm_name, const char *type, bool mu
 }
 
 static enum drbd_ret_code
-alloc_crypto(struct crypto *crypto, struct drbd_net_conf *new_net_conf, struct drbd_adm_ctx *ctx)
+alloc_crypto(struct drbd_connection *connection, struct crypto *crypto,
+	     struct drbd_net_conf *new_net_conf, struct drbd_adm_ctx *ctx)
 {
 	char hmac_name[CRYPTO_MAX_ALG_NAME];
 	int digest_size = 0;
 	int err;
 
-	err = alloc_shash(&crypto->csums_tfm, new_net_conf->csums_alg,
-			  "csums", true, ctx);
+	err = alloc_digest(connection, &crypto->csums_tfm, new_net_conf->csums_alg,
+			   "csums-alg", ctx);
 	if (err)
 		return ERR_CSUMS_ALG;
 
-	err = alloc_shash(&crypto->verify_tfm, new_net_conf->verify_alg,
-			  "verify", true, ctx);
+	err = alloc_digest(connection, &crypto->verify_tfm, new_net_conf->verify_alg,
+			   "verify-alg", ctx);
 	if (err)
 		return ERR_VERIFY_ALG;
 
-	err = alloc_shash(&crypto->integrity_tfm, new_net_conf->integrity_alg,
-			  "integrity", true, ctx);
+	err = alloc_digest(connection, &crypto->integrity_tfm, new_net_conf->integrity_alg,
+			   "data-integrity-alg", ctx);
 	if (err)
 		return ERR_INTEGRITY_ALG;
 
@@ -4451,10 +4444,12 @@ alloc_crypto(struct crypto *crypto, struct drbd_net_conf *new_net_conf, struct d
 		snprintf(hmac_name, CRYPTO_MAX_ALG_NAME, "hmac(%s)",
 			 new_net_conf->cram_hmac_alg);
 
-		err = alloc_shash(&crypto->cram_hmac_tfm, hmac_name,
-				  "hmac", false, ctx);
-		if (err)
+		crypto->cram_hmac_tfm = crypto_alloc_shash(hmac_name, 0, 0);
+		if (IS_ERR(crypto->cram_hmac_tfm)) {
+			drbd_adm_msg(ctx, "failed to allocate %s for %s\n", hmac_name, "hmac");
+			crypto->cram_hmac_tfm = NULL;
 			return ERR_AUTH_ALG;
+		}
 	}
 
 	return NO_ERROR;
@@ -4547,7 +4542,7 @@ int drbd_adm_net_opts(struct drbd_adm_ctx *adm_ctx)
 		goto fail;
 	}
 
-	retcode = alloc_crypto(&crypto, new_net_conf, adm_ctx);
+	retcode = alloc_crypto(connection, &crypto, new_net_conf, adm_ctx);
 	if (retcode != NO_ERROR)
 		goto fail;
 
@@ -5010,7 +5005,7 @@ static int adm_new_connection(struct drbd_adm_ctx *adm_ctx)
 	if (retcode != NO_ERROR)
 		goto unlock_fail_free_connection;
 
-	retcode = alloc_crypto(&crypto, new_net_conf, adm_ctx);
+	retcode = alloc_crypto(connection, &crypto, new_net_conf, adm_ctx);
 	if (retcode != NO_ERROR)
 		goto unlock_fail_free_connection;
 

@@ -3868,6 +3868,47 @@ static void peer_ack_timer_fn(struct timer_list *t)
 	drbd_flush_peer_acks(resource);
 }
 
+/*
+ * The digest algorithms DRBD supports long-term for verify-alg, csums-alg and
+ * data-integrity-alg. Other algorithms still work, but are deprecated.
+ */
+static const char * const drbd_digest_algs[] = {
+	"crc32c", "crct10dif", "md5", "sha1", "sha256", "sha384", "sha512",
+};
+
+/**
+ * drbd_alloc_digest() - Allocate an unkeyed hash for verify, csums or integrity
+ * @connection: Connection the hash is used on, for log messages
+ * @name: Algorithm name, from the configuration or from the peer
+ * @option: Configuration option the name belongs to, for log messages
+ * @from_peer: Whether the name was received from the peer
+ *
+ * Returns the hash, ERR_PTR(-ENOKEY) for an algorithm that needs a key, or
+ * another ERR_PTR() if the algorithm is not available.
+ */
+struct crypto_shash *drbd_alloc_digest(struct drbd_connection *connection, const char *name,
+				       const char *option, bool from_peer)
+{
+	struct crypto_shash *tfm;
+
+	tfm = crypto_alloc_shash(name, 0, 0);
+	if (IS_ERR(tfm))
+		return tfm;
+
+	/* Without a key, every operation of a keyed hash fails. */
+	if (crypto_shash_get_flags(tfm) & CRYPTO_TFM_NEED_KEY) {
+		crypto_free_shash(tfm);
+		return ERR_PTR(-ENOKEY);
+	}
+
+	if (match_string(drbd_digest_algs, ARRAY_SIZE(drbd_digest_algs), name) < 0)
+		drbd_warn(connection,
+			  "%s '%s'%s is deprecated and support for it will be removed; if you need it, please report to drbd-dev@lists.linux.dev\n",
+			  option, name, from_peer ? " (requested by peer)" : "");
+
+	return tfm;
+}
+
 void conn_free_crypto(struct drbd_connection *connection)
 {
 	crypto_free_shash(connection->csums_tfm);

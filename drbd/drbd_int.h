@@ -2741,6 +2741,8 @@ void drbd_transport_shutdown(struct drbd_connection *connection,
 void drbd_transport_drain(struct drbd_connection *connection);
 void drbd_transport_abort_drain(struct drbd_connection *connection);
 void drbd_destroy_connection(struct kref *kref);
+struct crypto_shash *drbd_alloc_digest(struct drbd_connection *connection, const char *name,
+				       const char *option, bool from_peer);
 void conn_free_crypto(struct drbd_connection *connection);
 
 /* drbd_req */

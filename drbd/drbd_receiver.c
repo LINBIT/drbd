@@ -7769,7 +7769,8 @@ static int receive_protocol(struct drbd_connection *connection, struct packet_in
 		 * change.
 		 */
 
-		peer_integrity_tfm = crypto_alloc_shash(integrity_alg, 0, 0);
+		peer_integrity_tfm = drbd_alloc_digest(connection, integrity_alg,
+						       "data-integrity-alg", true);
 		if (IS_ERR(peer_integrity_tfm)) {
 			peer_integrity_tfm = NULL;
 			drbd_err(connection, "peer data-integrity-alg %s not supported\n",
@@ -7839,15 +7840,15 @@ disconnect:
  * return: NULL (alg name was "")
  *         ERR_PTR(error) if something goes wrong
  *         or the crypto hash ptr, if it worked out ok. */
-static struct crypto_shash *drbd_crypto_alloc_digest_safe(const struct drbd_device *device,
-		const char *alg, const char *name)
+static struct crypto_shash *drbd_crypto_alloc_digest_safe(struct drbd_connection *connection,
+		const struct drbd_device *device, const char *alg, const char *name)
 {
 	struct crypto_shash *tfm;
 
 	if (!alg[0])
 		return NULL;
 
-	tfm = crypto_alloc_shash(alg, 0, 0);
+	tfm = drbd_alloc_digest(connection, alg, name, true);
 	if (IS_ERR(tfm)) {
 		drbd_err(device, "Can not allocate \"%s\" as %s (reason: %ld)\n",
 			alg, name, PTR_ERR(tfm));
@@ -7944,7 +7945,7 @@ static int receive_SyncParam(struct drbd_connection *connection, struct packet_i
 				drbd_warn(device, "Different verify-alg settings. me=\"%s\" peer=\"%s\", online verify will be refused\n",
 				    old_net_conf->verify_alg, p->verify_alg);
 			} else {
-				verify_tfm = drbd_crypto_alloc_digest_safe(device,
+				verify_tfm = drbd_crypto_alloc_digest_safe(connection, device,
 						p->verify_alg, "verify-alg");
 				if (IS_ERR(verify_tfm)) {
 					verify_tfm = NULL;
@@ -7959,7 +7960,7 @@ static int receive_SyncParam(struct drbd_connection *connection, struct packet_i
 				    old_net_conf->csums_alg, p->csums_alg);
 				goto disconnect;
 			}
-			csums_tfm = drbd_crypto_alloc_digest_safe(device,
+			csums_tfm = drbd_crypto_alloc_digest_safe(connection, device,
 					p->csums_alg, "csums-alg");
 			if (IS_ERR(csums_tfm)) {
 				csums_tfm = NULL;
