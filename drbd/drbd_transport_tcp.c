@@ -829,9 +829,6 @@ static int dtt_accept_connection(struct drbd_transport *transport,
 
 	timeo = connect_int * HZ;
 	timeo += get_random_u32_below(2) ? timeo / 7 : -timeo / 7; /* 28.5% random jitter */
-	/* The listener is shared, a pending accept may be for another path */
-	if (pending_only)
-		timeo = HZ / 10;
 	if (nowait)
 		timeo = 0;
 
@@ -1279,11 +1276,7 @@ static int dtt_connect(struct drbd_transport *transport)
 	struct dtt_path *connect_to_path, *first_path = NULL;
 	struct socket *dsocket, *csocket;
 	struct net_conf *nc;
-#if 0
 	bool tls, dsocket_is_server = false, csocket_is_server = false;
-#else
-	bool tls;
-#endif
 	char peername[64];
 #if 0
 	key_serial_t tls_keyring, tls_privkey, tls_certificate;
@@ -1365,16 +1358,12 @@ static int dtt_connect(struct drbd_transport *transport)
 				dtt_socket_free(&s);
 			} else if (use_for_data) {
 				dsocket = s;
-#if 0
 				dsocket_is_server = false;
 				dtt_dbg_socket(transport, s, "data socket, client");
-#endif
 			} else {
 				csocket = s;
-#if 0
 				csocket_is_server = false;
 				dtt_dbg_socket(transport, s, "control socket, client");
-#endif
 			}
 		} else if (!first_path) {
 			connect_to_path = dtt_next_path(connect_to_path, transport);
@@ -1432,15 +1421,11 @@ retry:
 					tr_warn(transport, "initial packet S crossed\n");
 					dtt_socket_free(&dsocket);
 					dsocket = s;
-#if 0
 					dsocket_is_server = true;
-#endif
 					goto randomize;
 				}
 				dsocket = s;
-#if 0
 				dsocket_is_server = true;
-#endif
 				break;
 			case P_INITIAL_META:
 				set_bit(RESOLVE_CONFLICTS, &transport->flags);

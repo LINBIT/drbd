@@ -6799,10 +6799,14 @@ static bool reconcile_equal_uuid_bitmap_strategy(struct drbd_peer_device *peer_d
 		return false;
 	if (!connecting && !(by_provenance && peer_device->repl_state[NOW] == L_ESTABLISHED))
 		return false;
+#if 0
+	/* TODO: revisit that Claude-generated patch. It fixed a test. */
+
 	/* Both sides must name the same lost primary, else they decide differently. */
 	if (connection->reconcile_handshake.sent_lost_node_id !=
 	    connection->reconcile_handshake.lost_node_id)
 		return false;
+#endif
 
 	if (by_provenance) {
 		/*
@@ -10672,7 +10676,7 @@ static int receive_state(struct drbd_connection *connection, struct packet_info 
 			   peer_state.conn == L_WF_BITMAP_T) {
 			/* Peer started a reconciliation resync on its own (receive_peer_dagtag()) */
 			new_repl_state = L_WF_BITMAP_S;
-			set_bit(RECONCILIATION_RESYNC, &peer_device->flags);
+			set_bit(RECONCILIATION_RESYNC, peer_device->flags);
 		}
 
 		put_ldev(device);
@@ -11610,11 +11614,11 @@ static int receive_current_uuid(struct drbd_connection *connection, struct packe
 		 * are on the peer's generation.
 		 */
 		if (moved_on)
-			set_bit(PEER_MOVED_ON, &peer_device->flags);
+			set_bit(PEER_MOVED_ON, peer_device->flags);
 		else if ((current_uuid & ~UUID_PRIMARY) ==
 			 (drbd_current_uuid(device) & ~UUID_PRIMARY))
-			clear_bit(PEER_MOVED_ON, &peer_device->flags);
-		if (test_bit(PEER_MOVED_ON, &peer_device->flags) &&
+			clear_bit(PEER_MOVED_ON, peer_device->flags);
+		if (test_bit(PEER_MOVED_ON, peer_device->flags) &&
 		    device->disk_state[NOW] > D_OUTDATED)
 			peer_device->connect_state.disk = D_OUTDATED;
 		return 0;

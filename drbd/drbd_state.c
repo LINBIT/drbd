@@ -4066,7 +4066,7 @@ static unsigned int finish_state_change(struct drbd_resource *resource, const ch
 
 			connection->last_reconnect_jif = jiffies;
 			idr_for_each_entry(&connection->peer_devices, peer_device, vnr)
-				clear_bit(PEER_MOVED_ON, &peer_device->flags);
+				clear_bit(PEER_MOVED_ON, peer_device->flags);
 		}
 
 		/* A dry run that got this far had no resync handshake to
