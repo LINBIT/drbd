@@ -1213,6 +1213,8 @@ start:
 		goto abort;
 	}
 
+	drbd_connection_established_set_cpu(connection);
+
 	connection->reassemble_buffer.avail = 0;
 
 	rcu_read_lock();

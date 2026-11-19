@@ -39,6 +39,8 @@
 #include <linux/libnvdimm.h>
 #include <linux/swab.h>
 #include <linux/overflow.h>
+#include <linux/inetdevice.h>
+#include <linux/topology.h>
 
 #include <linux/drbd_limits.h>
 #include "drbd_int.h"
@@ -760,11 +762,13 @@ void _drbd_thread_stop(struct drbd_thread *thi, int restart, int wait)
 #ifdef CONFIG_SMP
 /*
  * drbd_calc_cpu_mask() - Generate CPU masks, spread over all CPUs
+ * @cpu_mask:	result
+ * @node:	NUMA node to choose the CPU from, or NUMA_NO_NODE for any
  *
  * Forces all threads of a resource onto the same CPU. This is beneficial for
  * DRBD's performance. May be overwritten by user's configuration.
  */
-static void drbd_calc_cpu_mask(cpumask_var_t *cpu_mask)
+static void drbd_calc_cpu_mask(cpumask_var_t *cpu_mask, int node)
 {
 	unsigned int *resources_per_cpu, min_index = ~0;
 
@@ -780,6 +784,8 @@ static void drbd_calc_cpu_mask(cpumask_var_t *cpu_mask)
 		}
 		rcu_read_unlock();
 		for_each_online_cpu(cpu) {
+			if (node != NUMA_NO_NODE && cpu_to_node(cpu) != node)
+				continue;
 			if (resources_per_cpu[cpu] < min) {
 				min = resources_per_cpu[cpu];
 				min_index = cpu;
@@ -792,6 +798,113 @@ static void drbd_calc_cpu_mask(cpumask_var_t *cpu_mask)
 		return;
 	}
 	cpumask_set_cpu(min_index, *cpu_mask);
+}
+
+/* The NUMA node of the network device that has the local address of the path */
+static int drbd_path_numa_node(struct drbd_path *path)
+{
+	struct net_device *dev;
+	int node = NUMA_NO_NODE;
+
+	/* Only IPv4 so far; an IPv6 lookup would make drbd depend on ipv6.ko */
+	if (path->my_addr.ss_family != AF_INET)
+		return NUMA_NO_NODE;
+
+	rcu_read_lock();
+	dev = __ip_dev_find(path->net,
+			    ((struct sockaddr_in *)&path->my_addr)->sin_addr.s_addr, false);
+	if (dev && dev->dev.parent)
+		node = dev_to_node(dev->dev.parent);
+	rcu_read_unlock();
+
+	return node;
+}
+
+/* Does one of the established paths of the resource use a device on that node? */
+static bool drbd_resource_has_path_on_node(struct drbd_resource *resource, int node)
+{
+	struct drbd_connection *connection;
+	struct drbd_path *path;
+	bool rv = false;
+
+	rcu_read_lock();
+	for_each_connection_rcu(connection, resource) {
+		list_for_each_entry_rcu(path, &connection->transport.paths, list) {
+			if (!test_bit(TR_ESTABLISHED, &path->flags))
+				continue;
+			if (drbd_path_numa_node(path) == node) {
+				rv = true;
+				goto out;
+			}
+		}
+	}
+out:
+	rcu_read_unlock();
+	return rv;
+}
+
+/**
+ * drbd_connection_established_set_cpu() - move the threads to the node of the NIC
+ * @connection:	connection that just got established
+ *
+ * The CPU for the threads of a resource gets chosen when the resource is
+ * created. Only once a path is established it is known which network device
+ * carries the replication traffic. If the user did not configure a cpu-mask,
+ * and no established path of the resource uses a device on the NUMA node of
+ * the current CPU, move all threads of the resource to a CPU on the node of
+ * that network device.
+ */
+void drbd_connection_established_set_cpu(struct drbd_connection *connection)
+{
+	struct drbd_resource *resource = connection->resource;
+	struct drbd_connection *c;
+	cpumask_var_t new_cpu_mask;
+	int node = NUMA_NO_NODE;
+	struct drbd_path *path;
+
+	if (nr_node_ids <= 1)
+		return;
+
+	rcu_read_lock();
+	list_for_each_entry_rcu(path, &connection->transport.paths, list) {
+		if (!test_bit(TR_ESTABLISHED, &path->flags))
+			continue;
+		node = drbd_path_numa_node(path);
+		if (node != NUMA_NO_NODE)
+			break;
+	}
+	rcu_read_unlock();
+	if (node == NUMA_NO_NODE || !node_online(node))
+		return;
+
+	if (!zalloc_cpumask_var(&new_cpu_mask, GFP_KERNEL))
+		return;
+
+	mutex_lock(&resource->conf_update);
+	if (resource->res_opts.cpu_mask[0] != 0)
+		goto out;
+	if (cpumask_weight(resource->cpu_mask) != 1 ||
+	    drbd_resource_has_path_on_node(resource,
+				cpu_to_node(cpumask_first(resource->cpu_mask))))
+		goto out;
+
+	drbd_calc_cpu_mask(&new_cpu_mask, node);
+	if (cpumask_weight(new_cpu_mask) != 1)
+		goto out;
+
+	drbd_info(resource, "Moving threads to CPU %u on NUMA node %d of the network device\n",
+		  cpumask_first(new_cpu_mask), node);
+	cpumask_copy(resource->cpu_mask, new_cpu_mask);
+	resource->worker.reset_cpu_mask = 1;
+	rcu_read_lock();
+	for_each_connection_rcu(c, resource) {
+		c->receiver.reset_cpu_mask = 1;
+		c->sender.reset_cpu_mask = 1;
+	}
+	rcu_read_unlock();
+out:
+	mutex_unlock(&resource->conf_update);
+	free_cpumask_var(new_cpu_mask);
 }
 
 /**
@@ -812,7 +925,7 @@ void drbd_thread_current_set_cpu(struct drbd_thread *thi)
 	set_cpus_allowed_ptr(p, resource->cpu_mask);
 }
 #else
-#define drbd_calc_cpu_mask(A) ({})
+static inline void drbd_calc_cpu_mask(cpumask_var_t *cpu_mask, int node) { }
 #endif
 
 static bool drbd_all_neighbor_secondary(struct drbd_device *device, u64 *authoritative_ptr)
@@ -3861,6 +3974,7 @@ int set_resource_options(struct drbd_resource *resource, struct res_opts *res_op
 	int err;
 	bool wake_device_misc = false;
 	bool force_state_recalc = false;
+	bool keep_cpu_mask;
 	unsigned long irq_flags;
 	struct res_opts *old_opts = &resource->res_opts;
 
@@ -3901,10 +4015,14 @@ int set_resource_options(struct drbd_resource *resource, struct res_opts *res_op
 	if (resource->res_opts.nr_requests < res_opts->nr_requests)
 		wake_device_misc = true;
 
+	/* Exclusive with drbd_connection_established_set_cpu() */
+	mutex_lock(&resource->conf_update);
+	keep_cpu_mask = res_opts->cpu_mask[0] == 0 && old_opts->cpu_mask[0] == 0 &&
+		!cpumask_empty(resource->cpu_mask);
 	resource->res_opts = *res_opts;
-	if (cpumask_empty(new_cpu_mask))
-		drbd_calc_cpu_mask(&new_cpu_mask);
-	if (!cpumask_equal(resource->cpu_mask, new_cpu_mask)) {
+	if (cpumask_empty(new_cpu_mask) && !keep_cpu_mask)
+		drbd_calc_cpu_mask(&new_cpu_mask, NUMA_NO_NODE);
+	if (!keep_cpu_mask && !cpumask_equal(resource->cpu_mask, new_cpu_mask)) {
 		cpumask_copy(resource->cpu_mask, new_cpu_mask);
 		resource->worker.reset_cpu_mask = 1;
 		rcu_read_lock();
@@ -3914,6 +4032,7 @@ int set_resource_options(struct drbd_resource *resource, struct res_opts *res_op
 		}
 		rcu_read_unlock();
 	}
+	mutex_unlock(&resource->conf_update);
 	err = 0;
 
 	if (force_state_recalc) {

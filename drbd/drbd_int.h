@@ -2193,8 +2193,10 @@ void _drbd_thread_stop(struct drbd_thread *thi, int restart, int wait);
 void drbd_thread_consume_restart(struct drbd_thread *thi);
 #ifdef CONFIG_SMP
 void drbd_thread_current_set_cpu(struct drbd_thread *thi);
+void drbd_connection_established_set_cpu(struct drbd_connection *connection);
 #else
 #define drbd_thread_current_set_cpu(A) ({})
+static inline void drbd_connection_established_set_cpu(struct drbd_connection *connection) { }
 #endif
 int tl_release(struct drbd_connection *connection, uint64_t o_block_id,
 	       uint64_t y_block_id, unsigned int barrier_nr,
