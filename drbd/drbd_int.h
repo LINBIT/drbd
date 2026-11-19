@@ -1432,6 +1432,7 @@ struct drbd_connection {
 	struct drbd_thread receiver;
 	struct drbd_thread sender;
 	struct workqueue_struct *ack_sender;
+	int ack_sender_cpu;	/* selects the NUMA node the ack_sender runs on */
 	struct work_struct peer_ack_work;
 
 	/* Work for sending P_OUT_OF_SYNC for the writes on resource->send_oos */
@@ -2211,6 +2212,12 @@ struct meta_data_on_disk_9;
 #define DRBD_NET_IRQ_CPU_MAX_MOVES 3
 
 int drbd_thread_start(struct drbd_thread *thi);
+static inline bool drbd_queue_ack_sender_work(struct drbd_connection *connection,
+					      struct work_struct *work)
+{
+	return queue_work_on(connection->ack_sender_cpu, connection->ack_sender, work);
+}
+
 void _drbd_thread_stop(struct drbd_thread *thi, int restart, int wait);
 void drbd_thread_consume_restart(struct drbd_thread *thi);
 #ifdef CONFIG_SMP

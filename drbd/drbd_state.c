@@ -5529,7 +5529,7 @@ static int w_after_state_change(struct drbd_work *w, int unused)
 		if (cstate[OLD] != C_CONNECTED && cstate[NEW] == C_CONNECTED) {
 			read_lock_irq(&resource->state_rwlock);
 			if (connection->cstate[NOW] == C_CONNECTED)
-				queue_work(connection->ack_sender, &connection->peer_ack_work);
+				drbd_queue_ack_sender_work(connection, &connection->peer_ack_work);
 			read_unlock_irq(&resource->state_rwlock);
 		}
 
