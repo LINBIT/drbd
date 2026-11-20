@@ -6326,14 +6326,14 @@ static const char *name_of_node_id(struct drbd_resource *resource, int node_id)
 }
 
 /* Drains before any UUID changes, so an abort leaves UUIDs and bits as they were */
-static int suspend_io_uuid_unlocked(struct drbd_peer_device *peer_device)
+static int suspend_io_uuid_unlocked(struct drbd_peer_device *peer_device, unsigned long *spin_lock_flags_p)
 {
 	struct drbd_device *device = peer_device->device;
 	int err;
 
-	spin_unlock_irq(&device->ldev->md.uuid_lock);
+	spin_unlock_irqrestore(&device->ldev->md.uuid_lock, *spin_lock_flags_p);
 	err = drbd_suspend_io_receiver(peer_device);
-	spin_lock_irq(&device->ldev->md.uuid_lock);
+	spin_lock_irqsave(&device->ldev->md.uuid_lock, *spin_lock_flags_p);
 	return err;
 }
 
@@ -6584,7 +6584,7 @@ int drbd_uuid_detect_finished_resyncs(struct drbd_peer_device *peer_device)
 				set_bit(RS_SOURCE_MISSED_END, peer_device->flags);
 			}
 		}
-		spin_unlock_irq(&device->ldev->md.uuid_lock, spin_lock_irq_flags);
+		spin_unlock_irqrestore(&device->ldev->md.uuid_lock, spin_lock_irq_flags);
 		return 0;
 	}
 
@@ -6660,7 +6660,7 @@ int drbd_uuid_detect_finished_resyncs(struct drbd_peer_device *peer_device)
 		else if (ret)
 			write_bm = true;
 	}
-	spin_unlock_irq(&device->ldev->md.uuid_lock, spin_lock_irq_flags);
+	spin_unlock_irqrestore(&device->ldev->md.uuid_lock, spin_lock_irq_flags);
 
 	if (write_bm || filled) {
 		u64 to_nodes = filled ? -1 : ~NODE_MASK(peer_device->node_id);

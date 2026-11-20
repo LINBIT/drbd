@@ -1374,7 +1374,6 @@ static int dtt_connect(struct drbd_transport *transport)
 				csocket = s;
 				csocket_is_server = false;
 				dtt_dbg_socket(transport, s, "control socket, client");
-#endif
 			}
 		} else if (!first_path) {
 			connect_to_path = dtt_next_path(connect_to_path, transport);

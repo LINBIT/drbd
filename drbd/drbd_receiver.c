@@ -10471,7 +10471,7 @@ static bool other_peer_up_to_date(struct drbd_peer_device *except)
 
 	rcu_read_lock();
 	for_each_peer_device_rcu(peer_device, except->device) {
-		struct net_conf *nc;
+		struct drbd_net_conf *nc;
 
 		if (peer_device == except)
 			continue;

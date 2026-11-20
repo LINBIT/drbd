@@ -1195,7 +1195,7 @@ static int put_device_opener_info(struct drbd_device *device, struct drbd_adm_ct
 			o = list_last_entry(&device->openers, struct opener, list);
 			dotdotdot = "[...]\n";
 		}
-		drbd_adm_msg(reply_skb,
+		drbd_adm_msg(ctx,
 			"%sdrbd%d opened by %s (pid %d) at %04" PRI_LONG_PTR "-%02d-%02d %02d:%02d:%02d.%03" PRI_LONG_PTR,
 			dotdotdot,
 			device->minor, o->comm, o->pid,
@@ -8789,6 +8789,7 @@ static const struct genl_multicast_group drbd_nl_mcgrps[] = {
 
 /* For WINDRBD_NETLINK_FAMILY_ID: */
 #include "windrbd/windrbd_ioctl.h"
+#include "drbd_nl_gen.h"
 
 struct genl_family drbd_nl_family __ro_after_init = {
 	.name		= "drbd",
