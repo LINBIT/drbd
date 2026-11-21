@@ -2028,20 +2028,34 @@ int conn_send_state_req(struct drbd_connection *connection, int vnr, enum drbd_p
 	return send_command(connection, vnr, cmd, DATA_STREAM);
 }
 
+/* A relay passes fwd, the request as received, to send its appended bytes on
+ * unchanged. Without fwd, only the initiator sends appended fields, from twopc.
+ */
 int conn_send_twopc_request(struct drbd_connection *connection, struct twopc_request *request,
-			    const struct twopc_state *twopc)
+			    const struct twopc_state *twopc, const u8 *fwd, unsigned int fwd_size)
 {
+	struct drbd_resource *resource = connection->resource;
+	unsigned int size = TWOPC_REQUEST_V2_SIZE;
 	struct p_twopc_request *p;
 
 	dynamic_drbd_dbg(connection, "Sending %s request for state change %u\n",
 			 drbd_packet_name(request->cmd),
 			 request->tid);
 
-	p = conn_prepare_command(connection, TWOPC_REQUEST_V2_SIZE, DATA_STREAM);
+	if (connection->agreed_features & DRBD_FF_2PC_V3) {
+		if (fwd)
+			size = fwd_size;
+		else if (request->initiator_node_id == resource->res_opts.node_id)
+			size = sizeof(*p);
+	}
+	p = conn_prepare_command(connection, size, DATA_STREAM);
 	if (!p)
 		return -EIO;
 	/* Not every variant fills the trailing union (P_TWOPC_PREP_RSZ). */
-	memset(p, 0, sizeof(*p));
+	memset(p, 0, fwd ? TWOPC_REQUEST_V2_SIZE : size);
+	if (fwd)
+		memcpy((u8 *)p + TWOPC_REQUEST_V2_SIZE, fwd + TWOPC_REQUEST_V2_SIZE,
+		       size - TWOPC_REQUEST_V2_SIZE);
 	p->tid = cpu_to_be32(request->tid);
 	if (connection->agreed_features & DRBD_FF_2PC_V2) {
 		p->flags = cpu_to_be32(TWOPC_HAS_FLAGS | request->flags);

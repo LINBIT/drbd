@@ -133,7 +133,8 @@ union drbd_state drbd_get_peer_device_state(struct drbd_peer_device *peer_device
 void nested_twopc_work(struct work_struct *work);
 void drbd_maybe_cluster_wide_reply(struct drbd_resource *resource);
 enum drbd_state_rv nested_twopc_request(struct drbd_resource *resource,
-					struct twopc_request *request);
+					struct twopc_request *request,
+					const u8 *fwd, unsigned int fwd_size);
 bool drbd_twopc_between_peer_and_me(struct drbd_connection *connection);
 bool cluster_wide_reply_ready(struct drbd_resource *resource);
 

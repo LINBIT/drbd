@@ -3216,7 +3216,8 @@ int conn_send_state_req(struct drbd_connection *connection, int vnr,
 			union drbd_state val);
 int conn_send_twopc_request(struct drbd_connection *connection,
 			    struct twopc_request *request,
-			    const struct twopc_state *twopc);
+			    const struct twopc_state *twopc,
+			    const u8 *fwd, unsigned int fwd_size);
 int drbd_send_peer_ack(struct drbd_connection *connection, u64 mask,
 		       u64 dagtag_sector);
 
