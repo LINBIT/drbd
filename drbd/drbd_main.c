@@ -2115,10 +2115,15 @@ void drbd_send_sr_reply(struct drbd_connection *connection, int vnr, enum drbd_s
 void drbd_send_twopc_reply(struct drbd_connection *connection,
 			   enum drbd_packet cmd, struct twopc_reply *reply)
 {
+	unsigned int size = TWOPC_REPLY_V2_SIZE;
 	struct p_twopc_reply *p;
 
-	p = conn_prepare_command(connection, TWOPC_REPLY_V2_SIZE, CONTROL_STREAM);
+	if (connection->agreed_features & DRBD_FF_2PC_V3)
+		size = sizeof(*p);
+	p = conn_prepare_command(connection, size, CONTROL_STREAM);
 	if (p) {
+		if (size > TWOPC_REPLY_V2_SIZE)
+			memcpy(p->or_merged, reply->or_merged, sizeof(p->or_merged));
 		p->tid = cpu_to_be32(reply->tid);
 		p->initiator_node_id = cpu_to_be32(reply->initiator_node_id);
 		p->reachable_nodes = cpu_to_be64(reply->reachable_nodes);
