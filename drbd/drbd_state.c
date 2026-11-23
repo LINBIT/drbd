@@ -2045,10 +2045,16 @@ static void __calc_quorum_no_disk(struct drbd_device *device, struct quorum_deta
 
 		if (disk_state == D_UP_TO_DATE && test_bit(PEER_QUORATE, peer_device->flags))
 			qd->quorate_peers++;
-
-
 	}
 	rcu_read_unlock();
+
+	/* A diskless node has quorum only through its disk peers. While no connected
+	 * UpToDate peer reports quorum, nodes that left are unknown, not quorumless.
+	 */
+	if (qd->up_to_date && !qd->quorate_peers) {
+		qd->unknown += qd->quorumless;
+		qd->quorumless = 0;
+	}
 }
 
 /*
