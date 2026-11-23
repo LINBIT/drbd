@@ -2175,6 +2175,54 @@ static bool peer_behind_exposed_data(struct drbd_peer_device *peer_device)
 		peer_data_is_ancestor_of_mine(peer_device);
 }
 
+/* invalidate or invalidate-remote, here or on a peer. From Established,
+ * StartingSync is always one of them. WFBitMap is one only as a cluster-wide
+ * state change: CS_CLUSTER_WIDE where it starts, CS_PREPARE where a peer asks
+ * for it. A handshake gets to WFBitMap with a local state change.
+ */
+static bool starts_resync_on_request(struct drbd_peer_device *peer_device)
+{
+	enum chg_state_flags flags = peer_device->device->resource->state_change_flags;
+	enum drbd_repl_state *repl_state = peer_device->repl_state;
+
+	if (repl_state[OLD] != L_ESTABLISHED)
+		return false;
+	if (repl_state[NEW] == L_STARTING_SYNC_S || repl_state[NEW] == L_STARTING_SYNC_T)
+		return true;
+	return (repl_state[NEW] == L_WF_BITMAP_S || repl_state[NEW] == L_WF_BITMAP_T) &&
+		(flags & (CS_CLUSTER_WIDE | CS_PREPARE));
+}
+
+/* A graceful disconnect or detach, here or on a peer, or a requested resync
+ * start. A quorum loss without one of these happened before this state change;
+ * refusing it would only hide it.
+ * A peer's graceful disconnect reaches us as C_TEAR_DOWN; a connection loss
+ * is a hard state change and does not get here.
+ */
+static bool removes_a_vote_on_request(struct drbd_device *device)
+{
+	enum drbd_disk_state *disk_state = device->disk_state;
+	struct drbd_peer_device *peer_device;
+
+	if (disk_state[OLD] > D_DETACHING && disk_state[NEW] == D_DETACHING)
+		return true;
+
+	for_each_peer_device_rcu(peer_device, device) {
+		enum drbd_conn_state *cstate = peer_device->connection->cstate;
+		enum drbd_disk_state *peer_disk_state = peer_device->disk_state;
+
+		if (cstate[OLD] >= C_CONNECTED &&
+		    (cstate[NEW] == C_DISCONNECTING || cstate[NEW] == C_TEAR_DOWN))
+			return true;
+		if (starts_resync_on_request(peer_device))
+			return true;
+		if (cstate[NEW] >= C_CONNECTED && peer_disk_state[OLD] >= D_INCONSISTENT &&
+		    (peer_disk_state[NEW] == D_DETACHING || peer_disk_state[NEW] == D_DISKLESS))
+			return true;
+	}
+	return false;
+}
+
 static enum drbd_state_rv __is_valid_soft_transition(struct drbd_resource *resource)
 {
 	enum drbd_role *role = resource->role;
@@ -2320,13 +2368,15 @@ handshake_found:
 			nr_negotiating++;
 
 		/* Prevent promote when there is no quorum and
-		 * prevent graceful disconnect/detach that would kill quorum.
-		 * A quorum loss the lost-peer change reports is left to on-no-quorum.
+		 * prevent a graceful disconnect, a detach or a requested resync
+		 * that would kill quorum. Any other quorum loss, the lost-peer
+		 * change's among them, is left to on-no-quorum.
 		 */
-		if ((role[OLD] == R_SECONDARY ||
+		if (role[NEW] == R_PRIMARY && !device->have_quorum[NEW] &&
+		    (role[OLD] == R_SECONDARY ||
 		     (device->have_quorum[OLD] &&
-		      !(resource->state_change_flags & CS_LOST_PEER))) &&
-		    role[NEW] == R_PRIMARY && !device->have_quorum[NEW]) {
+		      !(resource->state_change_flags & CS_LOST_PEER) &&
+		      removes_a_vote_on_request(device)))) {
 			struct quorum_info qi;
 
 			calc_quorum(device, &qi);
