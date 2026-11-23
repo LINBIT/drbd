@@ -29,6 +29,7 @@
 #include <linux/security.h>
 #include <linux/netlink.h>
 #include <net/net_namespace.h>
+#include <net/genetlink.h>
 
 #include "windrbd.h"
 #include "drbd_meta_data.h"
@@ -8783,20 +8784,23 @@ out:
 	return 0;
 }
 
+/* For WINDRBD_NETLINK_FAMILY_ID: */
+#include "windrbd/windrbd_ioctl.h"
+
+#ifndef DRBD_9_3
+
+#include "drbd_nl_gen.h"
+
 static const struct genl_multicast_group drbd_nl_mcgrps[] = {
 	[DRBD_NLGRP_EVENTS] = { .name = "events", },
 };
 
-/* For WINDRBD_NETLINK_FAMILY_ID: */
-#include "windrbd/windrbd_ioctl.h"
-#include "drbd_nl_gen.h"
 
 struct genl_family drbd_nl_family __ro_after_init = {
 	.name		= "drbd",
 	.version	= DRBD_FAMILY_VERSION,
 	.id		= WINDRBD_NETLINK_FAMILY_ID,
 	.hdrsize	= NLA_ALIGN(sizeof(struct drbd_genlmsghdr)),
-	.ops		= drbd_nl_ops,
 	.n_ops		= ARRAY_SIZE(drbd_nl_ops),
 	/*
 	 * All our commands predate strict genetlink validation: the dump
@@ -8807,6 +8811,7 @@ struct genl_family drbd_nl_family __ro_after_init = {
 	.resv_start_op	= DRBD_ADM_GET_PATHS + 1,
 	.pre_doit	= drbd_pre_doit,
 	.post_doit	= drbd_post_doit,
+	.ops		= drbd_nl_ops,
 	.mcgrps		= drbd_nl_mcgrps,
 	.n_mcgrps	= ARRAY_SIZE(drbd_nl_mcgrps),
 	.parallel_ops	= true,
@@ -8845,6 +8850,25 @@ const struct genl_ops *get_drbd_genl_ops(u8 cmd)
        return NULL;
 }
 
+#else
+
+#include "linux/drbd2_nl_gen.h"
+
+extern struct genl_family *the_windrbd_netlink_family;
+
+const struct genl_ops *get_drbd_genl_ops(u8 cmd)
+{
+	int i;
+	const struct genl_split_ops *ops = the_windrbd_netlink_family->split_ops;
+
+	for (i=0; i<the_windrbd_netlink_family->n_split_ops; i++) {
+		if (ops[i].cmd == cmd)
+			return &ops[i];
+	}
+	return NULL;
+}
+
+#endif
 
 static const char *drbd_nlops_names[38] = {
 	"DRBD_ADM_NEW_MINOR",

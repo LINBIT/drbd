@@ -6369,7 +6369,7 @@ static int copy_bitmap(struct drbd_peer_device *receiving_pd, int from_id, int t
 	const char *from_name, *to_name;
 	int err;
 
-	err = suspend_io_uuid_unlocked(receiving_pd);
+	err = suspend_io_uuid_unlocked(receiving_pd, spin_lock_flags_p);
 	if (err)
 		return err;
 
@@ -6612,7 +6612,7 @@ int drbd_uuid_detect_finished_resyncs(struct drbd_peer_device *peer_device)
 				if (node_id != peer_device->node_id &&
 				    test_bit(__MDF_HAVE_BITMAP, &peer_md[node_id].flags) &&
 				    _drbd_bm_total_weight(device, peer_md[node_id].bitmap_index)) {
-					err = suspend_io_uuid_unlocked(peer_device);
+					err = suspend_io_uuid_unlocked(peer_device, &spin_lock_irq_flags);
 					if (err)
 						break;
 					drained = true;

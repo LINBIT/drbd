@@ -429,6 +429,10 @@ struct page *drbd_alloc_pages(struct drbd_transport *transport, gfp_t gfp_mask, 
 }
 EXPORT_SYMBOL(drbd_alloc_pages); /* for transports */
 
+#if 0
+
+/* Only used by RDMA2 transport which is unsupported on Windows */
+
 /**
  * drbd_alloc_pages_split() - Allocate a physically contiguous, non-compound region
  * @transport:	DRBD transport
@@ -484,6 +488,8 @@ struct page *drbd_alloc_pages_split(struct drbd_transport *transport, gfp_t gfp_
 	return page;
 }
 EXPORT_SYMBOL(drbd_alloc_pages_split); /* for transports */
+
+#endif
 
 /* Must not be used from irq, as that may deadlock: see drbd_alloc_pages().
  * Either links the page chain back to the pool of free pages,
