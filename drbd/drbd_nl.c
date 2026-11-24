@@ -1036,6 +1036,9 @@ static void set_role_backoff(enum chg_state_flags flags, long timeout)
 	schedule_timeout(timeout);
 }
 
+static void al_promote_begin(struct drbd_resource *resource);
+static void al_promote_end(struct drbd_resource *resource);
+
 enum drbd_state_rv
 drbd_set_role(struct drbd_resource *resource, enum drbd_role role,
 	      enum chg_state_flags flags, const char *tag, struct sk_buff *reply_skb)
@@ -1058,6 +1061,9 @@ retry:
 		wait_up_to_date(resource);
 	}
 	down(&resource->state_sem);
+
+	if (role == R_PRIMARY)
+		al_promote_begin(resource);
 
 	while (try++ < max_tries) {
 		if (try == max_tries - 1)
@@ -1284,6 +1290,8 @@ retry:
 	}
 
 out:
+	if (role == R_PRIMARY)
+		al_promote_end(resource);
 	up(&resource->state_sem);
 	if (err_str) {
 		drbd_err(resource, "%s", err_str);
@@ -2571,6 +2579,7 @@ static void __update_mdf_al_disabled(struct drbd_device *device, bool al_updates
 	if (al_updates && device->bitmap->bm_max_peers == 1 &&
 	    peer && peer->peer_role[which] == R_PRIMARY &&
 	    device->resource->role[which] == R_SECONDARY &&
+	    !test_bit(PROMOTING, &device->flags) &&
 	    !test_bit(CRASHED_PRIMARY, &device->flags)) {
 		al_updates = false;
 		optimized = true;
@@ -2621,6 +2630,54 @@ void drbd_update_mdf_al_disabled(struct drbd_device *device, enum which_state wh
 	__update_mdf_al_disabled(device, al_updates, which);
 
 	put_ldev(device);
+}
+
+static void update_mdf_al_disabled_now(struct drbd_device *device)
+{
+	bool al_updates;
+
+	rcu_read_lock();
+	al_updates = rcu_dereference(device->ldev->disk_conf)->al_updates;
+	rcu_read_unlock();
+
+	wait_event(device->al_wait, drbd_al_try_lock_for_transaction(device));
+	read_lock_irq(&device->resource->state_rwlock);
+	__update_mdf_al_disabled(device, al_updates, NOW);
+	read_unlock_irq(&device->resource->state_rwlock);
+	lc_unlock(device->act_log);
+	wake_up(&device->al_wait);
+}
+
+/* Turn AL updates on, and write the in-core AL, before the promotion sets
+ * MDF_CRASHED_PRIMARY. A promotion would turn them on anyway.
+ */
+static void al_promote_begin(struct drbd_resource *resource)
+{
+	struct drbd_device *device;
+	int vnr;
+
+	idr_for_each_entry(&resource->devices, device, vnr) {
+		set_bit(PROMOTING, &device->flags);
+		if (get_ldev(device)) {
+			update_mdf_al_disabled_now(device);
+			drbd_al_enable_now(device);
+			put_ldev(device);
+		}
+	}
+}
+
+static void al_promote_end(struct drbd_resource *resource)
+{
+	struct drbd_device *device;
+	int vnr;
+
+	idr_for_each_entry(&resource->devices, device, vnr) {
+		clear_bit(PROMOTING, &device->flags);
+		if (get_ldev(device)) {
+			update_mdf_al_disabled_now(device);
+			put_ldev(device);
+		}
+	}
 }
 
 static int drbd_adm_disk_opts(struct sk_buff *skb, struct genl_info *info)
@@ -2715,6 +2772,7 @@ static int drbd_adm_disk_opts(struct sk_buff *skb, struct genl_info *info)
 	drbd_md_sync_if_dirty(device);
 	lc_unlock(device->act_log);
 	wake_up(&device->al_wait);
+	drbd_al_enable_now(device);
 
 	for_each_peer_device(peer_device, device) {
 		if (peer_device->repl_state[NOW] >= L_ESTABLISHED)
@@ -4129,6 +4187,8 @@ static int drbd_adm_attach(struct sk_buff *skb, struct genl_info *info)
 	else
 		device->ldev->md.current_uuid &= ~UUID_PRIMARY;
 
+	if (resource->role[NOW] == R_PRIMARY)
+		drbd_al_enable_now(device);
 	drbd_md_sync(device);
 
 	kobject_uevent(&disk_to_dev(device->vdisk)->kobj, KOBJ_CHANGE);

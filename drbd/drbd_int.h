@@ -620,6 +620,7 @@ enum device_flag {
 	ABORT_MDIO,		/* Interrupt ongoing meta-data I/O */
 	AL_SUSPENDED,		/* Activity logging is currently suspended. */
 	AL_ENABLE_PENDING,	/* AL updates on, the in-core AL not yet on disk */
+	PROMOTING,		/* drbd_set_role() promotes: keep AL updates on */
 	UNREGISTERED,
 	FLUSH_PENDING,		/* if set, device->flush_jif is when we submitted that flush
 				 * from drbd_flush_after_epoch() */
@@ -2925,6 +2926,7 @@ bool drbd_al_try_lock_for_transaction(struct drbd_device *device);
 int drbd_al_begin_io_nonblock(struct drbd_device *device,
 			      struct drbd_interval *i);
 void drbd_al_begin_io_commit(struct drbd_device *device);
+void drbd_al_enable_now(struct drbd_device *device);
 bool drbd_al_begin_io_fastpath(struct drbd_device *device,
 			       struct drbd_interval *i);
 bool drbd_al_complete_io(struct drbd_device *device, struct drbd_interval *i);
