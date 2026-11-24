@@ -8856,7 +8856,7 @@ const struct genl_ops *get_drbd_genl_ops(u8 cmd)
 
 extern struct genl_family *the_windrbd_netlink_family;
 
-const struct genl_ops *get_drbd_genl_ops(u8 cmd)
+const struct genl_split_ops *get_drbd_genl_ops(u8 cmd)
 {
 	int i;
 	const struct genl_split_ops *ops = the_windrbd_netlink_family->split_ops;
