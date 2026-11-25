@@ -3432,6 +3432,23 @@ static void repair_day0_slots(struct drbd_device *device, struct drbd_md *md)
 			  nodes, (unsigned long long)day0_uuid);
 }
 
+/* No node tracks itself, so its own slot holds no bitmap UUID. A tool that
+ * wrote meta data before the node id was known (drbdmeta set-gi --node-id
+ * <self>) can have put one there. The node then reports it to its peers in
+ * its own slot, and a sync source waits for that slot to read 0 before it
+ * declares the resync finished.
+ */
+static void clear_own_slot(struct drbd_device *device, struct drbd_md *md, int my_node_id)
+{
+	struct drbd_peer_md *peer_md = &md->peers[my_node_id];
+
+	if (!peer_md->bitmap_uuid)
+		return;
+	drbd_warn(device, "Own peer slot (node %d) held bitmap UUID %016llX; cleared it\n",
+		  my_node_id, (unsigned long long)peer_md->bitmap_uuid);
+	drbd_set_peer_bitmap_uuid(peer_md, 0, 0);
+}
+
 static void decode_magic(struct meta_data_on_disk_9 *on_disk, u32 *magic, u32 *flags)
 {
 	/* magic and flags are in at the same offsets in 8.4 and 9 */
@@ -3474,8 +3491,15 @@ int drbd_md_decode(struct drbd_config_context *adm_ctx,
 	if (magic == DRBD_MD_MAGIC_09) {
 		clear_bit(LEGACY_84_MD, &device->flags);
 		decode_md_9(buffer, &bdev->md);
+		if (bdev->md.node_id != -1 && bdev->md.node_id != my_node_id) {
+			drbd_err_and_skb_info(adm_ctx,
+					      "ambiguous node id: meta-data: %d, config: %d\n",
+					      bdev->md.node_id, my_node_id);
+			goto err;
+		}
 		distrust_unsupported_peer_flags(device, &bdev->md);
 		drop_divergence_flag_without_bitmap(&bdev->md);
+		clear_own_slot(device, &bdev->md, my_node_id);
 		repair_day0_slots(device, &bdev->md);
 	} else {
 		if (!device->resource->res_opts.drbd8_compat_mode) {
@@ -3498,12 +3522,6 @@ int drbd_md_decode(struct drbd_config_context *adm_ctx,
 		goto err;
 	if (check_offsets_and_sizes(device, bdev))
 		goto err;
-
-	if (bdev->md.node_id != -1 && bdev->md.node_id != my_node_id) {
-		drbd_err_and_skb_info(adm_ctx, "ambiguous node id: meta-data: %d, config: %d\n",
-			bdev->md.node_id, my_node_id);
-		goto err;
-	}
 
 	for (i = 0; i < DRBD_NODE_ID_MAX; i++) {
 		struct drbd_peer_md *peer_md = &bdev->md.peers[i];

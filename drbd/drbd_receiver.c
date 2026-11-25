@@ -8836,6 +8836,13 @@ static int receive_uuids110(struct drbd_connection *connection, struct packet_in
 		if (bitmap_uuids_mask & NODE_MASK(i)) {
 			bitmap_uuid = be64_to_cpu(p->other_uuids[pos++]);
 
+			/* No node tracks itself. A peer that does not clear its
+			 * own slot at attach can still report a bitmap UUID
+			 * there; a sync source would wait for it to read 0.
+			 */
+			if (i == peer_device->node_id)
+				bitmap_uuid = 0;
+
 			if (peer_md && !test_bit(__MDF_HAVE_BITMAP, &peer_md[i].flags) &&
 			    i != not_allocated)
 				set_bit(__MDF_NODE_EXISTS, &peer_md[i].flags);
