@@ -479,6 +479,7 @@ static int dtt_try_connect(struct dtt_path *path, struct socket **ret_socket)
 	struct drbd_net_conf *nc;
 	int err;
 	int sndbuf_size, rcvbuf_size, connect_int;
+	char buf1[30], buf2[30];        /* for printing IP addresses */
 
 	rcu_read_lock();
 	nc = rcu_dereference(transport->net_conf);
