@@ -28,6 +28,7 @@
 #include <net/tls_prot.h>
 #include "drbd_protocol.h"
 #include "drbd_transport.h"
+#include "windrbd.h"
 
 
 MODULE_AUTHOR("Philipp Reisner <philipp.reisner@linbit.com>");
@@ -483,6 +484,7 @@ static int dtt_try_connect(struct dtt_path *path, struct socket **ret_socket)
 	struct net_conf *nc;
 	int err;
 	int sndbuf_size, rcvbuf_size, connect_int;
+	char buf1[30], buf2[30];	/* for printing IP addresses */
 
 	rcu_read_lock();
 	nc = rcu_dereference(transport->net_conf);
@@ -547,8 +549,10 @@ out:
 		if (err != -EAGAIN && err != -EADDRNOTAVAIL)
 			tr_err(transport, "%s failed, err = %d\n", what, err);
 		else
-			tr_dbg(transport, "connect %pISpc -> %pISpc: %d\n",
-			       &path->path.my_addr, &peer_addr, err);
+			tr_dbg(transport, "connect %s -> %s: %d\n",
+			       my_inet_ntoa_r(&((struct sockaddr_in *) &path->path.my_addr)->sin_addr, buf1),
+			       my_inet_ntoa_r(&((struct sockaddr_in *) &peer_addr)->sin_addr, buf2),
+			       err);
 	} else {
 		*ret_socket = socket;
 	}
@@ -652,11 +656,12 @@ static void dtt_dbg_socket(struct drbd_transport *transport, struct socket *sock
 			   const char *what)
 {
 	struct sockaddr_storage me = {}, peer = {};
+	char buf1[30], buf2[30];	/* for printing IP addresses */
 
 	socket->ops->getname(socket, (struct sockaddr *)&me, 0);
 	socket->ops->getname(socket, (struct sockaddr *)&peer, 2);
-	tr_dbg(transport, "%s %pISpc -> %pISpc, state %d\n",
-	       what, &me, &peer, socket->sk->sk_state);
+	tr_dbg(transport, "%s %s -> %s, state %d\n",
+	       what, my_inet_ntoa_r(&((struct sockaddr_in *) &me)->sin_addr, buf1), my_inet_ntoa_r(&((struct sockaddr_in *) &peer)->sin_addr, buf2), socket->sk->sk_state);
 }
 
 /**
@@ -810,6 +815,7 @@ static int dtt_accept_connection(struct drbd_transport *transport,
 	struct drbd_listener *drbd_listener;
 	struct dtt_listener *listener;
 	struct dtt_path *path = NULL;
+	char buf[30];	/* for printing IP addresses */
 
 	/* Protect the listener from a concurrent del-path (drbd_put_listener()) */
 	drbd_listener = drbd_listener_try_get_ref(&(*ret_path)->path);
@@ -885,7 +891,7 @@ retry:
 			default:
 				from_sin = (struct sockaddr_in *)&peer_addr;
 				tr_notice(transport, "Closing unexpected connection from "
-					 "%pI4\n", &from_sin->sin_addr);
+					 "%s\n", my_inet_ntoa_r(&from_sin->sin_addr, buf));
 				break;
 			}
 
@@ -912,8 +918,8 @@ retry:
 			goto retry_locked;
 		}
 		if (s_estab->sk->sk_state != TCP_ESTABLISHED) {
-			tr_dbg(transport, "drop accepted socket from %pISpc, state %d\n",
-			       &peer_addr, s_estab->sk->sk_state);
+			tr_dbg(transport, "drop accepted socket from %s, state %d\n",
+			       my_inet_ntoa_r(&((struct sockaddr_in *) &peer_addr)->sin_addr, buf), s_estab->sk->sk_state);
 			goto retry_locked;
 		}
 	}
