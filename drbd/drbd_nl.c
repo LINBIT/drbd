@@ -355,6 +355,7 @@ static void env_print_address(struct env *env, const char *prefix,
 			      struct sockaddr_storage *storage)
 {
 	const char *afs;
+	char buf[30];
 
 	switch (storage->ss_family) {
 	case AF_INET6:
@@ -364,13 +365,13 @@ static void env_print_address(struct env *env, const char *prefix,
 		break;
 	case AF_INET:
 		afs = "ipv4";
-		env_print(env, "%sADDRESS=%pI4", prefix,
-			  &((struct sockaddr_in *)storage)->sin_addr);
+		env_print(env, "%sADDRESS=%s", prefix,
+			  my_inet_ntoa_r(&((struct sockaddr_in *)storage)->sin_addr, buf));
 		break;
 	default:
 		afs = "ssocks";
-		env_print(env, "%sADDRESS=%pI4", prefix,
-			  &((struct sockaddr_in *)storage)->sin_addr);
+		env_print(env, "%sADDRESS=%s", prefix,
+			  my_inet_ntoa_r(&((struct sockaddr_in *)storage)->sin_addr, buf));
 	}
 	env_print(env, "%sAF=%s", prefix, afs);
 }
