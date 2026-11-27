@@ -8851,26 +8851,6 @@ const struct genl_ops *get_drbd_genl_ops(u8 cmd)
        return NULL;
 }
 
-#else
-
-#include "linux/drbd2_nl_gen.h"
-
-extern struct genl_family *the_windrbd_netlink_family;
-
-const struct genl_split_ops *get_drbd_genl_ops(u8 cmd)
-{
-	int i;
-	const struct genl_split_ops *ops = the_windrbd_netlink_family->split_ops;
-
-	for (i=0; i<the_windrbd_netlink_family->n_split_ops; i++) {
-		if (ops[i].cmd == cmd)
-			return &ops[i];
-	}
-	return NULL;
-}
-
-#endif
-
 static const char *drbd_nlops_names[38] = {
 	"DRBD_ADM_NEW_MINOR",
 	"DRBD_ADM_DEL_MINOR",
@@ -8911,6 +8891,72 @@ static const char *drbd_nlops_names[38] = {
 	"DRBD_ADM_RENAME_RESOURCE",
 	"DRBD_ADM_GET_PATHS"
 };
+
+#else
+
+#include "linux/drbd2_nl_gen.h"
+
+extern struct genl_family *the_windrbd_netlink_family;
+
+const struct genl_split_ops *get_drbd_genl_ops(u8 cmd)
+{
+	int i;
+	const struct genl_split_ops *ops = the_windrbd_netlink_family->split_ops;
+
+	for (i=0; i<the_windrbd_netlink_family->n_split_ops; i++) {
+		if (ops[i].cmd == cmd)
+			return &ops[i];
+	}
+	return NULL;
+}
+
+static const char *drbd_nlops_names[43] = {
+	"DRBD2_CMD_NULL",		/* shouldn't happen */
+	"DRBD2_CMD_RESOURCE_NEW",
+	"DRBD2_CMD_RESOURCE_DEL",
+	"DRBD2_CMD_RESOURCE_SET",
+	"DRBD2_CMD_RESOURCE_RENAME",
+	"DRBD2_CMD_RESOURCE_DOWN",
+	"DRBD2_CMD_RESOURCE_PRIMARY",
+	"DRBD2_CMD_RESOURCE_SECONDARY",
+	"DRBD2_CMD_RESOURCE_SUSPEND_IO",
+	"DRBD2_CMD_RESOURCE_RESUME_IO",
+	"DRBD2_CMD_DEVICE_NEW",
+	"DRBD2_CMD_DEVICE_DEL",
+	"DRBD2_CMD_DEVICE_ATTACH",
+	"DRBD2_CMD_DEVICE_DETACH",
+	"DRBD2_CMD_DISK_SET",
+	"DRBD2_CMD_DEVICE_RESIZE",
+	"DRBD2_CMD_DEVICE_OUTDATE",
+	"DRBD2_CMD_DEVICE_INVALIDATE",
+	"DRBD2_CMD_DEVICE_NEW_CURRENT_UUID",
+	"DRBD2_CMD_CONNECTION_NEW",
+	"DRBD2_CMD_CONNECTION_DEL",
+	"DRBD2_CMD_CONNECTION_CONNECT",
+	"DRBD2_CMD_CONNECTION_DISCONNECT",
+	"DRBD2_CMD_CONNECTION_SET",
+	"DRBD2_CMD_CONNECTION_FORGET",
+	"DRBD2_CMD_PATH_NEW",
+	"DRBD2_CMD_PATH_DEL",
+	"DRBD2_CMD_PEER_DEVICE_SET",
+	"DRBD2_CMD_PEER_DEVICE_INVALIDATE",
+	"DRBD2_CMD_PEER_DEVICE_PAUSE_SYNC",
+	"DRBD2_CMD_PEER_DEVICE_RESUME_SYNC",
+	"DRBD2_CMD_PEER_DEVICE_START_OV",
+	"DRBD2_CMD_TIMEOUT_TYPE_GET",
+	"DRBD2_CMD_RESOURCE_GET",
+	"DRBD2_CMD_DEVICE_GET",
+	"DRBD2_CMD_CONNECTION_GET",
+	"DRBD2_CMD_PEER_DEVICE_GET",
+	"DRBD2_CMD_PATH_GET",
+	"DRBD2_CMD_STATE_GET",
+	"DRBD2_CMD_DEVICE_CBT_FLUSH",
+	"DRBD2_CMD_DEVICE_CBT_START",
+	"DRBD2_CMD_DEVICE_CBT_STOP",
+	"DRBD2_CMD_DEVICE_CBT_STATUS"
+};
+
+#endif
 
 /* Don't want to touch magic func header, which declares this static */
 
