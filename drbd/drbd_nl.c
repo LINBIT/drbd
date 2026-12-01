@@ -2523,7 +2523,9 @@ static int disk_opts_check_al_size(struct drbd_device *device, struct disk_conf 
 
 	wait_event(device->al_wait, drbd_al_try_lock(device));
 	drbd_al_shrink(device);
-	err = drbd_check_al_size(device, dc);
+	err = drbd_al_flush_after_shrink(device);
+	if (!err)
+		err = drbd_check_al_size(device, dc);
 	lc_unlock(device->act_log);
 	wake_up(&device->al_wait);
 out:
