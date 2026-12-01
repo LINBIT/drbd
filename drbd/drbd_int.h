@@ -797,6 +797,9 @@ enum peer_device_flag {
 	UNSTABLE_RESYNC,	/* Sync source went unstable during resync. */
 	WF_BITMAP_T_WATCHED,	/* drbd_resync() decided L_WF_BITMAP_T on its own */
 	PEER_UPGRADE_PREDICTED,	/* Recorded the peer UpToDate before its P_STATE */
+	REHANDSHAKE_OUTDATED,	/* Our disk rose next to this Outdated peer;
+				 * rehandshake_work runs the handshake again
+				 */
 	SEND_UUIDS_PEER_ATTACH,	/* Peer attached: receiver or worker, whichever is
 				 * first, sends P_UUIDS and P_STATE before we decide
 				 */
@@ -1912,6 +1915,9 @@ struct drbd_device {
 	/* Runs drbd_try_to_get_resynced() outside of the worker thread. */
 	struct work_struct try_get_resynced_work;
 
+	/* Runs the handshake toward Outdated peers outside of the worker thread. */
+	struct work_struct rehandshake_work;
+
 	struct request_queue *rq_queue;
 	struct gendisk	    *vdisk;
 
@@ -2910,6 +2916,7 @@ enum determine_dev_size
 drbd_commit_size_change(struct drbd_device *device, struct resize_parms *rs,
 			u64 nodes_to_reach);
 void drbd_try_get_resynced_work_fn(struct work_struct *ws);
+void drbd_rehandshake_work_fn(struct work_struct *ws);
 bool diskless_primary_can_replay_to(struct drbd_peer_device *peer_device);
 u64 diskless_primary_present_current_uuid(struct drbd_peer_device *peer_device);
 bool peer_data_is_ancestor_of_mine(struct drbd_peer_device *peer_device);

@@ -4851,6 +4851,7 @@ static int w_after_state_change(struct drbd_work *w, int unused)
 		bool *have_quorum = device_state_change->have_quorum;
 		bool effective_disk_size_determined = false;
 		bool device_stable[2], resync_target[2];
+		bool rehandshake = false;
 		bool data_accessible[2];
 		bool resync_finished = false;
 		bool some_peer_demoted = false;
@@ -4949,7 +4950,7 @@ static int w_after_state_change(struct drbd_work *w, int unused)
 			union drbd_state new_state =
 				state_change_word(state_change, n_device, n_connection, NEW);
 			bool send_uuids = false, send_state = false;
-			bool cancelled_leg;
+			bool cancelled_leg, outdated_peer;
 
 			/* Send UUIDs again if they changed while establishing the connection */
 			if (repl_state[OLD] == L_OFF && repl_state[NEW] > L_OFF &&
@@ -5193,7 +5194,25 @@ static int w_after_state_change(struct drbd_work *w, int unused)
 			cancelled_leg = repl_state[OLD] == L_PAUSED_SYNC_T &&
 				repl_state[NEW] == L_ESTABLISHED &&
 				(drbd_bm_total_weight(peer_device) || peer_device->dirty_bits);
-			if (((!device_stable[OLD] && device_stable[NEW]) ||
+
+			/* Our disk rose from Inconsistent, or our paused leg toward
+			 * an Outdated peer ended. The peer lifts its Outdated mark
+			 * on a connect, on our GOT_STABLE, or when our disk rises
+			 * from Outdated (sanitize_state()). A rise from Inconsistent
+			 * triggers none of them, and none looks at the bits we hold
+			 * toward the peer. Resync those bits, or let the peer lift
+			 * its mark, from rehandshake_work. It sends no GOT_STABLE.
+			 */
+			outdated_peer = repl_state[NEW] == L_ESTABLISHED &&
+				peer_disk_state[NEW] == D_OUTDATED &&
+				disk_state[NEW] == D_UP_TO_DATE && device_stable[NEW] &&
+				connection->agreed_pro_version >= 110 &&
+				(disk_state[OLD] == D_INCONSISTENT ||
+				 repl_state[OLD] == L_PAUSED_SYNC_T);
+			if (outdated_peer) {
+				set_bit(REHANDSHAKE_OUTDATED, peer_device->flags);
+				rehandshake = true;
+			} else if (((!device_stable[OLD] && device_stable[NEW]) ||
 			     (resync_target[OLD] && !resync_target[NEW] && device_stable[NEW])) &&
 			    (cancelled_leg || !(repl_state[OLD] == L_SYNC_TARGET ||
 						repl_state[OLD] == L_PAUSED_SYNC_T)) &&
@@ -5400,6 +5419,13 @@ static int w_after_state_change(struct drbd_work *w, int unused)
 			drbd_al_enable_now(device);
 			put_ldev(device);
 		}
+
+		if (rehandshake) {
+			kref_get(&device->kref);
+			if (!schedule_work(&device->rehandshake_work))
+				kref_put(&device->kref, drbd_destroy_device);
+		}
+
 		drbd_md_sync_if_dirty(device);
 
 		if (role[NEW] == R_PRIMARY && have_quorum[OLD] && !have_quorum[NEW])
