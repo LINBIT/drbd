@@ -4259,6 +4259,7 @@ static int queue_dagtag_wait_req(struct drbd_peer_device *peer_device, sector_t 
 	struct drbd_connection *connection;
 	struct drbd_dagtag_wait_req *wait;
 	bool queued = false;
+	bool reached = false;
 
 	wait = kmalloc_obj(*wait, GFP_NOIO);
 	if (!wait)
@@ -4280,11 +4281,22 @@ static int queue_dagtag_wait_req(struct drbd_peer_device *peer_device, sector_t 
 		 */
 		spin_lock_irq(&connection->peer_reqs_lock);
 		queued = !test_bit(DAGTAG_STREAM_GONE, &connection->flags);
-		if (queued)
+		/* The stream may have reached the dagtag since the reach test. */
+		if (queued && atomic64_read(&connection->last_dagtag_sector) >= dagtag) {
+			queued = false;
+			reached = true;
+		} else if (queued) {
 			list_add_tail(&wait->list, &connection->dagtag_wait_reqs);
+		}
 		spin_unlock_irq(&connection->peer_reqs_lock);
 	}
 	rcu_read_unlock();
+
+	if (reached) {
+		kfree(wait);
+		return drbd_send_ack_be(peer_device, P_RS_DAGTAG_REACHED,
+					sector, size, block_id);
+	}
 
 	if (!queued) {
 		/* The stream went away between the reach test and here. */
