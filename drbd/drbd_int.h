@@ -3111,6 +3111,7 @@ int __drbd_change_sync(struct drbd_peer_device *peer_device, sector_t sector,
 #define drbd_rs_failed_io(peer_device, sector, size) \
 	__drbd_change_sync(peer_device, sector, size, RECORD_RS_FAILED)
 void drbd_al_shrink(struct drbd_device *device);
+int drbd_al_flush_after_shrink(struct drbd_device *device);
 int drbd_al_initialize(struct drbd_device *device, void *buffer);
 
 /* drbd_nl.c */
