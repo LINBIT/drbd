@@ -746,6 +746,11 @@ int w_resync_timer(struct drbd_work *w, int cancel)
 			struct drbd_resource *resource = peer_device->device->resource;
 			unsigned long irq_flags;
 
+			/* No further request ends a discard range collected at the tail.
+			 * In resync_work, this cannot race with make_resync_request().
+			 */
+			drbd_last_resync_request(peer_device, false);
+
 			begin_state_change(resource, &irq_flags, 0);
 			peer_device->resync_active[NEW] = false;
 			end_state_change(resource, &irq_flags, "resync-inactive");
