@@ -5788,7 +5788,7 @@ __cluster_wide_request(struct drbd_resource *resource, struct twopc_request *req
 		else
 			continue;
 
-		err = conn_send_twopc_request(connection, request);
+		err = conn_send_twopc_request(connection, request, &resource->twopc);
 		if (err) {
 			clear_bit(TWOPC_PREPARED, &connection->flags);
 			wake_up(&resource->work.q_wait);
@@ -6096,6 +6096,7 @@ void abort_connect(struct drbd_connection *connection)
 
 static void twopc_phase2(struct drbd_resource *resource,
 			 struct twopc_request *request,
+			 const struct twopc_state *twopc,
 			 u64 reach_immediately)
 {
 	struct drbd_connection *connection;
@@ -6110,7 +6111,7 @@ static void twopc_phase2(struct drbd_resource *resource,
 		/* The peer will not learn the verdict, and nothing else has
 		 * told the state machine that this connection is gone.
 		 */
-		if (conn_send_twopc_request(connection, request))
+		if (conn_send_twopc_request(connection, request, twopc))
 			change_cstate(connection, C_NETWORK_FAILURE, CS_HARD);
 	}
 }
@@ -6221,6 +6222,7 @@ change_cluster_wide_state(bool (*change)(struct change_context *, enum change_ph
 	unsigned long irq_flags;
 	struct twopc_request request;
 	struct twopc_reply *reply = &resource->twopc_reply;
+	struct twopc_state twopc;
 	struct drbd_connection *connection, *target_connection = NULL;
 	enum drbd_state_rv rv;
 	u64 reach_immediately;
@@ -6484,6 +6486,10 @@ retry:
 		}
 	}
 
+	/* Phase 2 may go out after this transaction has ended locally, when
+	 * another one may already have reused resource->twopc.
+	 */
+	twopc = resource->twopc;
 	request.cmd = rv >= SS_SUCCESS ? P_TWOPC_COMMIT : P_TWOPC_ABORT;
 	if (rv < SS_SUCCESS && target_connection)
 		abort_connect(target_connection);
@@ -6495,7 +6501,7 @@ retry:
 		drbd_info(resource, "Retrying cluster-wide state change after %ums\n",
 			  jiffies_to_msecs(timeout));
 		if (have_peers)
-			twopc_phase2(resource, &request, reach_immediately);
+			twopc_phase2(resource, &request, &twopc, reach_immediately);
 		if (target_connection) {
 			kref_debug_put(&target_connection->kref_debug, 8);
 			kref_put(&target_connection->kref, drbd_destroy_connection);
@@ -6519,7 +6525,7 @@ retry:
 
 	if (have_peers && context->change_local_state_last) {
 		set_bit(TWOPC_STATE_CHANGE_PENDING, &resource->flags);
-		twopc_phase2(resource, &request, reach_immediately);
+		twopc_phase2(resource, &request, &twopc, reach_immediately);
 	}
 
 	end_remote_state_change(resource, &irq_flags, context->flags | CS_TWOPC);
@@ -6544,7 +6550,7 @@ retry:
 	}
 
 	if (have_peers && !context->change_local_state_last)
-		twopc_phase2(resource, &request, reach_immediately);
+		twopc_phase2(resource, &request, &twopc, reach_immediately);
 
 	/* If peers accepted the prepare but the connection the change is
 	 * attached to did not (rv == SS_NEED_CONNECTION), have_peers is false
@@ -6554,7 +6560,7 @@ retry:
 	 * other cluster-wide state change in the meantime.
 	 */
 	if (!have_peers && prepared_peers)
-		twopc_phase2(resource, &request, reach_immediately);
+		twopc_phase2(resource, &request, &twopc, reach_immediately);
 
 	if (target_connection) {
 		kref_debug_put(&target_connection->kref_debug, 8);
@@ -6693,7 +6699,7 @@ retry:
 				  jiffies_to_msecs(timeout));
 
 			request.cmd = P_TWOPC_ABORT;
-			twopc_phase2(resource, &request, reach_immediately);
+			twopc_phase2(resource, &request, &resource->twopc, reach_immediately);
 
 			clear_remote_state_change(resource);
 			schedule_timeout_interruptible(timeout);
@@ -6779,7 +6785,7 @@ retry:
 			write_unlock_irq(&resource->state_rwlock);
 			twopc_drain_io(device, READ_AND_WRITE);
 		}
-		twopc_phase2(resource, &request, reach_immediately);
+		twopc_phase2(resource, &request, &resource->twopc, reach_immediately);
 	}
 
 	if (commit_it) {

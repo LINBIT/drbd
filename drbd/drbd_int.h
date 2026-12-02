@@ -1336,7 +1336,7 @@ struct drbd_resource {
 	struct timer_list twopc_timer;
 	struct work_struct twopc_work;
 	wait_queue_head_t twopc_wait;
-	struct {
+	struct twopc_state {
 		enum twopc_type type;
 		union {
 			struct twopc_resize {
@@ -3317,7 +3317,8 @@ int conn_send_state_req(struct drbd_connection *connection, int vnr,
 			enum drbd_packet cmd, union drbd_state mask,
 			union drbd_state val);
 int conn_send_twopc_request(struct drbd_connection *connection,
-			    struct twopc_request *request);
+			    struct twopc_request *request,
+			    const struct twopc_state *twopc);
 int drbd_send_peer_ack(struct drbd_connection *connection, u64 mask,
 		       u64 dagtag_sector);
 
