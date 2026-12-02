@@ -606,6 +606,13 @@ void drbd_al_begin_io_commit(struct drbd_device *device)
 	}
 }
 
+/* Caller holds a reference on ldev. */
+void drbd_al_enable_now(struct drbd_device *device)
+{
+	if (test_bit(AL_ENABLE_PENDING, &device->flags))
+		drbd_al_begin_io_commit(device);
+}
+
 static bool put_actlog(struct drbd_device *device, unsigned int first, unsigned int last)
 {
 	struct lc_element *extent;

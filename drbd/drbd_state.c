@@ -5540,6 +5540,11 @@ static int w_after_state_change(struct drbd_work *w, int unused)
 				kref_put(&device->kref, drbd_destroy_device);
 		}
 
+		/* Write the in-core AL now rather than at the next write */
+		if (get_ldev(device)) {
+			drbd_al_enable_now(device);
+			put_ldev(device);
+		}
 		drbd_md_sync_if_dirty(device);
 
 		if (role[NEW] == R_PRIMARY && have_quorum[OLD] && !have_quorum[NEW])
