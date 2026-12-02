@@ -1449,6 +1449,12 @@ static int make_resync_request(struct drbd_peer_device *peer_device, int cancel)
 		goto skip_request;
 	}
 
+	/* Before drbd_rs_number_requests(): a stopped round leaves the arrived
+	 * sectors to the next round, which measures them over its whole duration.
+	 */
+	if (drbd_rs_c_min_rate_throttle(peer_device))
+		goto skip_request;
+
 	if (connection->agreed_features & DRBD_FF_THIN_RESYNC) {
 		rcu_read_lock();
 		discard_granularity = rcu_dereference(device->ldev->disk_conf)->rs_discard_granularity;
@@ -1508,7 +1514,7 @@ static int make_resync_request(struct drbd_peer_device *peer_device, int cancel)
 		bit = ALIGN_DOWN(bit, bits_per_peer_bit);
 		sector = bm_bit_to_sect(bm, bit);
 
-		if (drbd_rs_c_min_rate_throttle(peer_device)) {
+		if (i > 0 && drbd_rs_c_min_rate_throttle(peer_device)) {
 			peer_device->resync_next_bit = bit;
 			goto request_done;
 		}
@@ -1719,6 +1725,11 @@ static int make_ov_request(struct drbd_peer_device *peer_device, int cancel)
 	if (!get_ldev(device))
 		return 0;
 
+	if (drbd_rs_c_min_rate_throttle(peer_device)) {
+		mod_timer(&peer_device->resync_timer, jiffies + RS_MAKE_REQS_INTV);
+		goto out_ok;
+	}
+
 	bm = device->bitmap;
 	number = drbd_rs_number_requests(peer_device, 0);
 	sector = peer_device->ov_position;
@@ -1741,7 +1752,7 @@ static int make_ov_request(struct drbd_peer_device *peer_device, int cancel)
 		if (stop_sector_reached)
 			break;
 
-		if (drbd_rs_c_min_rate_throttle(peer_device))
+		if (i > 0 && drbd_rs_c_min_rate_throttle(peer_device))
 			break;
 
 		size = bm_block_size(bm);
