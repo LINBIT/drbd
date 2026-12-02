@@ -169,6 +169,7 @@ void drbd_endio_write_sec_final(struct drbd_peer_request *peer_req)
 	struct drbd_connection *connection = peer_device->connection;
 	enum drbd_interval_type type;
 	bool disconnecting = false;
+	bool keep_ldev = false;
 	bool do_wake;
 
 	/* if this is a failed barrier request, disable use of barriers,
@@ -213,11 +214,25 @@ void drbd_endio_write_sec_final(struct drbd_peer_request *peer_req)
 	device->writ_cnt += peer_req->i.size >> 9;
 	atomic_inc(&connection->done_ee_cnt);
 	list_add_tail(&peer_req->w.list, &connection->done_ee);
+	if (type == INTERVAL_RESYNC_WRITE && !(peer_req->flags & EE_WAS_ERROR)) {
+		peer_req->flags |= EE_RS_WAIT_FLUSH;
+		peer_req->flush_seq = atomic_read(&device->bdev_flush_submitted);
+		keep_ldev = true;
+	}
 	if (peer_req->i.type == INTERVAL_RESYNC_WRITE && peer_req->flags & EE_TRIM) {
+		struct drbd_peer_request *peer_req_merged;
 		LIST_HEAD(merged);
 		int merged_count;
 
 		merged_count = drbd_unmerge_discard(peer_req, &merged);
+		list_for_each_entry(peer_req_merged, &merged, w.list) {
+			if (!keep_ldev)
+				break;
+			peer_req_merged->flags |= EE_RS_WAIT_FLUSH;
+			peer_req_merged->flush_seq = peer_req->flush_seq;
+			/* ldev_safe: we hold the reference of the main request */
+			atomic_inc(&device->local_cnt);
+		}
 		list_splice_tail(&merged, &connection->done_ee);
 		atomic_add(merged_count, &connection->done_ee_cnt);
 	}
@@ -248,7 +263,9 @@ void drbd_endio_write_sec_final(struct drbd_peer_request *peer_req)
 	if (do_wake || disconnecting)
 		wake_up(&connection->ee_wait);
 
-	put_ldev(device);
+	/* ldev_ref_transfer: an EE_RS_WAIT_FLUSH request does put_ldev in drbd_rs_write_drop() */
+	if (!keep_ldev)
+		put_ldev(device);
 }
 
 /* writes on behalf of the partner, or resync writes,
@@ -3356,6 +3373,7 @@ static void do_start_resync(struct drbd_peer_device *peer_device)
 	 * - The transition from Ahead to SyncSource if there is any activity on this peer device.
 	 */
 	if (atomic_read(&peer_device->rs_pending_cnt) ||
+			atomic_read(&peer_device->rs_wait_flush_sect) ||
 			peer_device->resync_active[NOW] ||
 			(peer_device->repl_state[NOW] == L_AHEAD &&
 			 atomic_read(&peer_device->unacked_cnt))) {

@@ -1677,29 +1677,85 @@ struct issue_flush_context {
 struct one_flush_context {
 	struct drbd_device *device;
 	struct issue_flush_context *ctx;
+	unsigned int seq;
 };
+
+/* Callable from any context, including bio completion. */
+static void drbd_rs_queue_release(struct drbd_device *device)
+{
+	struct drbd_resource *resource = device->resource;
+	struct drbd_peer_device *peer_device;
+	unsigned long irq_flags;
+
+	rcu_read_lock();
+	for_each_peer_device_rcu(peer_device, device) {
+		struct drbd_connection *connection = peer_device->connection;
+
+		if (!atomic_read(&peer_device->rs_wait_flush_sect))
+			continue;
+		read_lock_irqsave(&resource->state_rwlock, irq_flags);
+		if (connection->cstate[NOW] == C_CONNECTED)
+			queue_work(connection->ack_sender, &connection->send_acks_work);
+		read_unlock_irqrestore(&resource->state_rwlock, irq_flags);
+	}
+	rcu_read_unlock();
+}
+
+static void drbd_bdev_flush_completed(struct drbd_device *device, unsigned int seq)
+{
+	int old = atomic_read(&device->bdev_flush_completed);
+	int cur;
+
+	while (flush_seq_before(old, seq)) {
+		cur = atomic_cmpxchg(&device->bdev_flush_completed, old, seq);
+		if (cur == old)
+			break;
+		old = cur;
+	}
+}
+
+/* A flush with a sequence number from bdev_flush_submitted, submitted
+ * elsewhere, has completed successfully.
+ */
+void drbd_bdev_flush_done(struct drbd_device *device, unsigned int seq)
+{
+	drbd_bdev_flush_completed(device, seq);
+	drbd_rs_queue_release(device);
+}
 
 static void one_flush_endio(struct bio *bio)
 {
 	struct one_flush_context *octx = bio->bi_private;
 	struct drbd_device *device = octx->device;
 	struct issue_flush_context *ctx = octx->ctx;
+	unsigned int seq = octx->seq;
 
 	blk_status_t status = bio->bi_status;
 
 	if (status) {
-		ctx->error = blk_status_to_errno(status);
+		if (ctx)
+			ctx->error = blk_status_to_errno(status);
+		else
+			set_bit(RS_FLUSH_FAILED, &device->flags);
 		drbd_info(device, "local disk FLUSH FAILED with status %d\n", status);
+	} else {
+		drbd_bdev_flush_completed(device, seq);
 	}
 	kfree(octx);
 	bio_put(bio);
 
 	clear_bit(FLUSH_PENDING, &device->flags);
+	if (!ctx) {
+		clear_bit(RS_FLUSH_SUBMITTED, &device->flags);
+		/* Pairs with test_and_set_bit() in drbd_rs_flush_submit() */
+		smp_mb__after_atomic();
+	}
+	drbd_rs_queue_release(device);
 	put_ldev(device);
 	kref_debug_put(&device->kref_debug, 7);
 	kref_put(&device->kref, drbd_destroy_device);
 
-	if (atomic_dec_and_test(&ctx->pending))
+	if (ctx && atomic_dec_and_test(&ctx->pending))
 		complete(&ctx->done);
 }
 
@@ -1716,7 +1772,13 @@ static void submit_one_flush(struct drbd_device *device, struct issue_flush_cont
 		 */
 		bio_put(bio);
 
-		ctx->error = -ENOMEM;
+		if (ctx) {
+			ctx->error = -ENOMEM;
+		} else {
+			set_bit(RS_FLUSH_FAILED, &device->flags);
+			clear_bit(RS_FLUSH_SUBMITTED, &device->flags);
+			drbd_rs_queue_release(device);
+		}
 		put_ldev(device);
 		kref_debug_put(&device->kref_debug, 7);
 		kref_put(&device->kref, drbd_destroy_device);
@@ -1725,13 +1787,37 @@ static void submit_one_flush(struct drbd_device *device, struct issue_flush_cont
 
 	octx->device = device;
 	octx->ctx = ctx;
+	octx->seq = atomic_inc_return(&device->bdev_flush_submitted);
 	bio->bi_private = octx;
 	bio->bi_end_io = one_flush_endio;
 
 	device->flush_jif = jiffies;
 	set_bit(FLUSH_PENDING, &device->flags);
-	atomic_inc(&ctx->pending);
+	if (ctx)
+		atomic_inc(&ctx->pending);
 	submit_bio(bio);
+}
+
+/* Start an asynchronous flush for resync writes waiting on rs_wait_flush,
+ * unless one is in flight; its completion queues their release in ack_sender.
+ */
+static void drbd_rs_flush_submit(struct drbd_device *device)
+{
+	if (device->resource->write_ordering < WO_BDEV_FLUSH) {
+		drbd_rs_queue_release(device);
+		return;
+	}
+	if (test_and_set_bit(RS_FLUSH_SUBMITTED, &device->flags))
+		return;
+	/* The waiting resync writes hold ldev references, also while detaching */
+	if (!get_ldev_if_state(device, D_DETACHING)) {
+		clear_bit(RS_FLUSH_SUBMITTED, &device->flags);
+		return;
+	}
+	kref_get(&device->kref);
+	kref_debug_get(&device->kref_debug, 7);
+	submit_one_flush(device, NULL);
+	/* ldev_ref_transfer: submit_one_flush() and one_flush_endio() put_ldev */
 }
 
 static enum finish_epoch drbd_flush_after_epoch(struct drbd_connection *connection, struct drbd_epoch *epoch)
@@ -3037,6 +3123,52 @@ static void drbd_resync_request_complete(struct drbd_peer_request *peer_req)
 	drbd_check_peers_in_sync_progress(peer_device);
 }
 
+/* Finish a resync write without marking its blocks in sync. */
+static void drbd_rs_write_drop(struct drbd_peer_request *peer_req)
+{
+	struct drbd_device *device = peer_req->peer_device->device;
+
+	dec_unacked(peer_req->peer_device);
+
+	/*
+	 * If INTERVAL_SUBMITTED is not set, this request was merged into
+	 * another discard. It has already been removed from the interval tree.
+	 */
+	if (test_bit(INTERVAL_SUBMITTED, &peer_req->i.flags))
+		drbd_remove_peer_req_interval(peer_req);
+
+	if (peer_req->flags & EE_RS_WAIT_FLUSH)
+		put_ldev(device);
+
+	drbd_resync_request_complete(peer_req);
+}
+
+static int drbd_rs_write_done(struct drbd_peer_request *peer_req)
+{
+	struct drbd_peer_device *peer_device = peer_req->peer_device;
+	sector_t sector = peer_req->i.sector;
+	unsigned int size = peer_req->requested_size;
+	int err;
+
+	drbd_set_in_sync(peer_device, sector, size);
+	err = drbd_send_ack_be(peer_device, P_RS_WRITE_ACK, sector, size, peer_req->block_id);
+	drbd_rs_write_drop(peer_req);
+	return err;
+}
+
+static int drbd_rs_write_neg(struct drbd_peer_request *peer_req)
+{
+	struct drbd_peer_device *peer_device = peer_req->peer_device;
+	sector_t sector = peer_req->i.sector;
+	unsigned int size = peer_req->requested_size;
+	int err;
+
+	drbd_rs_failed_io(peer_device, sector, size);
+	err = drbd_send_ack_be(peer_device, P_RS_NEG_ACK, sector, size, peer_req->block_id);
+	drbd_rs_write_drop(peer_req);
+	return err;
+}
+
 /*
  * e_end_resync_block() is called in ack_sender context via
  * drbd_finish_peer_reqs().
@@ -3046,32 +3178,118 @@ static int e_end_resync_block(struct drbd_work *w, int unused)
 	struct drbd_peer_request *peer_req =
 		container_of(w, struct drbd_peer_request, w);
 	struct drbd_peer_device *peer_device = peer_req->peer_device;
-	sector_t sector = peer_req->i.sector;
-	unsigned int size = peer_req->requested_size;
-	u64 block_id = peer_req->block_id;
-	int err;
+	struct drbd_connection *connection = peer_device->connection;
+	struct drbd_device *device = peer_device->device;
 
-	if (likely((peer_req->flags & EE_WAS_ERROR) == 0)) {
-		drbd_set_in_sync(peer_device, sector, size);
-		err = drbd_send_ack_be(peer_device, P_RS_WRITE_ACK, sector, size, block_id);
-	} else {
-		/* Record failure to sync */
-		drbd_rs_failed_io(peer_device, sector, size);
+	if (unlikely(peer_req->flags & EE_WAS_ERROR))
+		return drbd_rs_write_neg(peer_req);
 
-		err = drbd_send_ack_be(peer_device, P_RS_NEG_ACK, sector, size, block_id);
+	if (!(peer_req->flags & EE_RS_WAIT_FLUSH) ||
+	    device->resource->write_ordering < WO_BDEV_FLUSH)
+		return drbd_rs_write_done(peer_req);
+
+	/* Without a flush the data may still be lost from a volatile cache */
+	if (connection->cstate[NOW] < C_CONNECTED) {
+		drbd_rs_write_drop(peer_req);
+		return 0;
 	}
 
-	dec_unacked(peer_device);
-
-	/*
-	 * If INTERVAL_SUBMITTED is not set, this request was merged into
-	 * another discard. It has already been removed from the interval tree.
+	/* Keep the interval in the tree, so that conflicting writes wait.
+	 * drbd_rs_release_flushed() follows in this ack_sender run and flushes.
 	 */
-	if (test_bit(INTERVAL_SUBMITTED, &peer_req->i.flags))
-		drbd_remove_peer_req_interval(peer_req);
+	drbd_peer_req_strip_bio(peer_req);
+	spin_lock_irq(&connection->peer_reqs_lock);
+	list_add_tail(&peer_req->w.list, &peer_device->rs_wait_flush);
+	atomic_add(peer_req->requested_size >> 9, &peer_device->rs_wait_flush_sect);
+	spin_unlock_irq(&connection->peer_reqs_lock);
+	return 0;
+}
 
-	drbd_resync_request_complete(peer_req);
+static int drbd_rs_release_peer_device(struct drbd_peer_device *peer_device)
+{
+	struct drbd_connection *connection = peer_device->connection;
+	struct drbd_device *device = peer_device->device;
+	struct drbd_resource *resource = device->resource;
+	struct drbd_peer_request *peer_req, *tmp;
+	LIST_HEAD(flushed);
+	unsigned int done;
+	int err = 0;
+	bool all;
+
+	if (test_bit(RS_FLUSH_FAILED, &device->flags) &&
+	    test_and_clear_bit(RS_FLUSH_FAILED, &device->flags))
+		drbd_bump_write_ordering(resource, NULL, WO_DRAIN_IO);
+
+	if (!atomic_read(&peer_device->rs_wait_flush_sect))
+		return 0;
+
+	all = resource->write_ordering < WO_BDEV_FLUSH;
+	done = atomic_read(&device->bdev_flush_completed);
+
+	spin_lock_irq(&connection->peer_reqs_lock);
+	list_for_each_entry_safe(peer_req, tmp, &peer_device->rs_wait_flush, w.list) {
+		if (!all && !flush_seq_before(peer_req->flush_seq, done))
+			break;
+		list_move_tail(&peer_req->w.list, &flushed);
+		atomic_sub(peer_req->requested_size >> 9, &peer_device->rs_wait_flush_sect);
+	}
+	spin_unlock_irq(&connection->peer_reqs_lock);
+
+	list_for_each_entry_safe(peer_req, tmp, &flushed, w.list) {
+		int err2 = drbd_rs_write_done(peer_req);
+
+		if (!err)
+			err = err2;
+	}
+
+	/* One flush in flight at a time: its latency sets the size of a batch */
+	if (atomic_read(&peer_device->rs_wait_flush_sect))
+		drbd_rs_flush_submit(device);
 	return err;
+}
+
+static int drbd_rs_release_flushed(struct drbd_connection *connection)
+{
+	struct drbd_peer_device *peer_device;
+	int vnr, err = 0;
+
+	rcu_read_lock();
+	idr_for_each_entry(&connection->peer_devices, peer_device, vnr) {
+		struct drbd_device *device = peer_device->device;
+		int err2;
+
+		kref_get(&device->kref);
+		rcu_read_unlock();
+
+		err2 = drbd_rs_release_peer_device(peer_device);
+		if (!err)
+			err = err2;
+
+		kref_put(&device->kref, drbd_destroy_device);
+		rcu_read_lock();
+	}
+	rcu_read_unlock();
+	return err;
+}
+
+static void drop_rs_wait_flush(struct drbd_connection *connection)
+{
+	struct drbd_peer_device *peer_device;
+	struct drbd_peer_request *peer_req, *tmp;
+	LIST_HEAD(waiting);
+	int vnr;
+
+	rcu_read_lock();
+	spin_lock_irq(&connection->peer_reqs_lock);
+	idr_for_each_entry(&connection->peer_devices, peer_device, vnr) {
+		list_splice_tail_init(&peer_device->rs_wait_flush, &waiting);
+		atomic_set(&peer_device->rs_wait_flush_sect, 0);
+	}
+	spin_unlock_irq(&connection->peer_reqs_lock);
+	rcu_read_unlock();
+
+	list_for_each_entry_safe(peer_req, tmp, &waiting, w.list)
+		drbd_rs_write_drop(peer_req);
 }
 
 static struct drbd_peer_request *__find_resync_request(struct drbd_peer_device *peer_device,
@@ -12629,6 +12847,8 @@ static void drain_resync_activity(struct drbd_connection *connection)
 	}
 	rcu_read_unlock();
 
+	drop_rs_wait_flush(connection);
+
 	/* Drain conflicting and backing requests. */
 	wait_event(connection->ee_wait, atomic_read(&connection->backing_ee_cnt) == 0);
 
@@ -12637,6 +12857,11 @@ static void drain_resync_activity(struct drbd_connection *connection)
 
 	/* Clear up and remove requests that have progressed to done_ee. */
 	drbd_finish_peer_reqs(connection);
+
+	rcu_read_lock();
+	idr_for_each_entry(&connection->peer_devices, peer_device, vnr)
+		D_ASSERT(peer_device, list_empty(&peer_device->rs_wait_flush));
+	rcu_read_unlock();
 
 	/*
 	 * Requests that are waiting for a resync reply must be removed from
@@ -15179,6 +15404,8 @@ void drbd_send_acks_wf(struct work_struct *ws)
 	if (tcp_cork)
 		drbd_cork(connection, CONTROL_STREAM);
 	err = drbd_finish_peer_reqs(connection);
+	if (!err)
+		err = drbd_rs_release_flushed(connection);
 
 	/* but unconditionally uncork unless disabled */
 	if (err)

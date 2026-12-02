@@ -3488,7 +3488,7 @@ static int drbd_create_mempools(void)
 		goto Enomem;
 
 	drbd_al_ext_cache = kmem_cache_create(
-		"drbd_al", sizeof(struct lc_element), 0, 0, NULL);
+		"drbd_al", sizeof(struct al_extent), 0, 0, NULL);
 	if (drbd_al_ext_cache == NULL)
 		goto Enomem;
 
@@ -4392,6 +4392,8 @@ struct drbd_peer_device *create_peer_device(struct drbd_device *device, struct d
 	atomic_set(&peer_device->rs_pending_cnt, 0);
 
 	INIT_LIST_HEAD(&peer_device->resync_requests);
+	INIT_LIST_HEAD(&peer_device->rs_wait_flush);
+	atomic_set(&peer_device->rs_wait_flush_sect, 0);
 
 	atomic_set(&peer_device->rs_sect_in, 0);
 	atomic_set(&peer_device->rs_sect_parked, 0);
@@ -4533,6 +4535,8 @@ enum drbd_ret_code drbd_create_device(struct drbd_adm_ctx *adm_ctx, unsigned int
 	INIT_LIST_HEAD(&device->pending_bitmap_work.q);
 
 	timer_setup(&device->md_sync_timer, md_sync_timer_fn, 0);
+	atomic_set(&device->bdev_flush_submitted, 0);
+	atomic_set(&device->bdev_flush_completed, 0);
 	timer_setup(&device->request_timer, request_timer_fn, 0);
 
 	init_waitqueue_head(&device->misc_wait);

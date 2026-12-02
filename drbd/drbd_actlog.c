@@ -148,6 +148,8 @@ int drbd_md_flush_backing_dev(struct drbd_device *device)
 {
 	struct drbd_backing_dev *bdev = device->ldev;
 	struct bio *bio;
+	unsigned int seq;
+	int err;
 
 	if (!get_ldev_if_state(device, D_ATTACHING))
 		return -ENODEV;
@@ -161,10 +163,14 @@ int drbd_md_flush_backing_dev(struct drbd_device *device)
 	device->md_io.submit_jif = jiffies;
 	bio->bi_private = device;
 	bio->bi_end_io = drbd_md_endio;
+	seq = atomic_inc_return(&device->bdev_flush_submitted);
 	submit_bio(bio);
 	wait_until_done_or_force_detached(device, bdev, &device->md_io.done);
+	err = device->md_io.error;
+	if (!err)
+		drbd_bdev_flush_done(device, seq);
 	/* ldev_ref_transfer: drbd_md_endio() does put_ldev() and drbd_md_put_buffer() */
-	return device->md_io.error;
+	return err;
 }
 
 int drbd_md_sync_page_io(struct drbd_device *device, struct drbd_backing_dev *bdev,
@@ -384,7 +390,8 @@ static int __al_write_transaction(struct drbd_device *device, struct al_transact
 	int i, mx;
 	unsigned int extent_nr;
 	unsigned int crc = 0;
-	bool evicts = false;
+	bool evicts_unflushed = false;
+	unsigned int flushed;
 	int err = 0;
 	ktime_var_for_accounting(start_kt);
 
@@ -395,6 +402,7 @@ static int __al_write_transaction(struct drbd_device *device, struct al_transact
 	i = 0;
 
 	drbd_bm_reset_al_hints(device);
+	flushed = atomic_read(&device->bdev_flush_completed);
 
 	/* Even though no one can start to change this list
 	 * once we set the LC_LOCKED -- from drbd_al_begin_io(),
@@ -414,7 +422,8 @@ static int __al_write_transaction(struct drbd_device *device, struct al_transact
 			start = al_extent_to_bm_bit(bm, e->lc_number);
 			end = al_extent_to_bm_bit(bm, e->lc_number + 1) - 1;
 			drbd_bm_mark_range_for_writeout(device, start, end);
-			evicts = true;
+			if (!flush_seq_before(to_al_extent(e)->flush_seq, flushed))
+				evicts_unflushed = true;
 		}
 		i++;
 	}
@@ -454,7 +463,7 @@ static int __al_write_transaction(struct drbd_device *device, struct al_transact
 	err = drbd_bm_write_hinted(device);
 	if (!err) {
 		ktime_aggregate_delta(device, start_kt, al_mid_kt);
-		if (evicts && al_needs_backing_flush(device) &&
+		if (evicts_unflushed && al_needs_backing_flush(device) &&
 		    drbd_md_flush_backing_dev(device)) {
 			/* a device without a volatile cache completes a flush successfully */
 			err = -EIO;
@@ -568,14 +577,16 @@ static bool al_enable_updates(struct drbd_device *device)
 	return n > 0;
 }
 
-static bool al_evicts(struct drbd_device *device)
+static bool al_evicts_unflushed(struct drbd_device *device)
 {
+	unsigned int flushed = atomic_read(&device->bdev_flush_completed);
 	struct lc_element *e;
 	bool evicts = false;
 
 	spin_lock_irq(&device->al_lock);
 	list_for_each_entry(e, &device->act_log->to_be_changed, list) {
-		if (e->lc_number != LC_FREE) {
+		if (e->lc_number != LC_FREE &&
+		    !flush_seq_before(to_al_extent(e)->flush_seq, flushed)) {
 			evicts = true;
 			break;
 		}
@@ -609,7 +620,7 @@ static void dax_al_commit_flushed(struct drbd_device *device)
 	if (!locked)
 		return;
 
-	if (al_evicts(device) && al_flush_backing_dev(device)) {
+	if (al_evicts_unflushed(device) && al_flush_backing_dev(device)) {
 		drbd_handle_io_error(device, DRBD_WRITE_ERROR);
 		spin_lock_irq(&device->al_lock);
 		lc_committed(device->act_log);
@@ -690,6 +701,7 @@ static bool put_actlog(struct drbd_device *device, unsigned int first, unsigned 
 			drbd_err(device, "al_complete_io() called on inactive extent %u\n", enr);
 			continue;
 		}
+		to_al_extent(extent)->flush_seq = atomic_read(&device->bdev_flush_submitted);
 		if (lc_put(device->act_log, extent) == 0)
 			wake = true;
 	}
