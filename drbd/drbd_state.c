@@ -6961,7 +6961,7 @@ static bool device_has_connected_peer_devices(struct drbd_device *device)
 	return false;
 }
 
-static bool device_has_peer_devices_with_disk(struct drbd_device *device)
+static bool device_has_peer_devices_with_disk(struct drbd_device *device, bool clear_uuids)
 {
 	struct drbd_peer_device *peer_device;
 	bool rv = false;
@@ -6971,7 +6971,8 @@ static bool device_has_peer_devices_with_disk(struct drbd_device *device)
 			/* We expect to receive up-to-date UUIDs soon.
 			   To avoid a race in receive_state, "clear" uuids while
 			   holding state_rwlock. I.e. atomic with the state change */
-			clear_bit(UUIDS_RECEIVED, peer_device->flags);
+			if (clear_uuids)
+				clear_bit(UUIDS_RECEIVED, peer_device->flags);
 			if (peer_device->disk_state[NOW] > D_DISKLESS)
 				rv = true;
 		}
@@ -7108,7 +7109,7 @@ static bool do_change_disk_state(struct change_context *context, enum change_pha
 
 	if (device->disk_state[NOW] == D_ATTACHING &&
 	    context->val.disk == D_NEGOTIATING) {
-		if (device_has_peer_devices_with_disk(device)) {
+		if (device_has_peer_devices_with_disk(device, phase != PH_COMMIT)) {
 			cluster_wide_state_change =
 				supports_two_phase_commit(device->resource);
 		} else {
