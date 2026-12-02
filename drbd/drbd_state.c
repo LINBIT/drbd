@@ -171,8 +171,6 @@ void drbd_gen_obligation_str(u32 obligation, char *buf, size_t size)
  * attribute.  Moving the state there instead would release the obligation
  * under a running executor, whose exit then no longer matches -- which is why
  * MINTING is not in GEN_OBL_MATERIALIZE_FROM.
- *
- * Data generations start rarely, so log every change at info level.
  */
 bool drbd_gen_obligation_transition(struct drbd_device *device, unsigned int from_states,
 				    enum drbd_gen_obl_state to, u16 reasons, u32 aux)
@@ -213,7 +211,7 @@ bool drbd_gen_obligation_transition(struct drbd_device *device, unsigned int fro
 	spin_unlock_irqrestore(&device->gen_obligation_lock, irq_flags);
 
 	if (new != old)
-		drbd_info(device, "gen-obligation: %s -> %s\n", from_str, to_str);
+		dynamic_drbd_dbg(device, "gen-obligation: %s -> %s\n", from_str, to_str);
 
 	return moved;
 }
