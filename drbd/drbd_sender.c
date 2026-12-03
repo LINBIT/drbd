@@ -3172,9 +3172,11 @@ void drbd_abandon_wf_bitmap_t(struct drbd_connection *connection)
 	struct drbd_peer_device *peer_device;
 	int vnr;
 
+	rcu_read_lock();
 	idr_for_each_entry(&connection->peer_devices, peer_device, vnr)
 		if (peer_device->repl_state[NOW] == L_WF_BITMAP_T)
 			clear_bit(RECONCILIATION_RESYNC, peer_device->flags);
+	rcu_read_unlock();
 }
 
 static void check_wf_bitmap_t(struct drbd_peer_device *peer_device)
