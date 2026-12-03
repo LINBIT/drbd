@@ -1848,6 +1848,7 @@ static int peer_device_proc_drbd_show(struct seq_file *m, void *ignored)
 	const char *sn;
 	struct net_conf *nc;
 	bool have_ldev;
+	int local_cnt;
 	char wp;
 
 	state.disk = device->disk_state[NOW];
@@ -1863,6 +1864,8 @@ static int peer_device_proc_drbd_show(struct seq_file *m, void *ignored)
 	sn = drbd_repl_str(state.conn);
 
 	rcu_read_lock();
+	/* Read before taking our own reference, which lo: must not count. */
+	local_cnt = atomic_read(&device->local_cnt);
 	have_ldev = get_ldev_if_state(device, D_FAILED);
 
 	/* reset device->congestion_reason */
@@ -1891,7 +1894,7 @@ static int peer_device_proc_drbd_show(struct seq_file *m, void *ignored)
 		   device->read_cnt/2,
 		   device->al_writ_cnt,
 		   device->bm_writ_cnt,
-		   atomic_read(&device->local_cnt),
+		   local_cnt,
 		   atomic_read(&peer_device->ap_pending_cnt),
 		   atomic_read(&peer_device->rs_pending_cnt),
 		   atomic_read(&peer_device->unacked_cnt),
