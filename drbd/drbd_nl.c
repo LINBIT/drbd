@@ -5425,16 +5425,9 @@ static int drbd_adm_connect(struct sk_buff *skb, struct genl_info *info)
 			goto out;
 		}
 	}
-	if (parms.discard_my_data) {
-		if (adm_ctx.resource->role[NOW] == R_PRIMARY) {
-			retcode = ERR_DISCARD_IMPOSSIBLE;
-			goto out;
-		}
-		set_bit(CONN_DISCARD_MY_DATA, &connection->flags);
-	}
-	if (parms.tentative) {
-		set_bit(CONN_DRY_RUN, &connection->flags);
-		set_bit(CONN_DRY_RUN_LOCAL, &connection->flags);
+	if (parms.discard_my_data && adm_ctx.resource->role[NOW] == R_PRIMARY) {
+		retcode = ERR_DISCARD_IMPOSSIBLE;
+		goto out;
 	}
 
 	/* Eventually allocate bitmap indexes for the peer_devices here */
@@ -5455,6 +5448,22 @@ static int drbd_adm_connect(struct sk_buff *skb, struct genl_info *info)
 			goto out;
 		}
 		drbd_md_mark_dirty(device);
+	}
+
+	/*
+	 * Every connect states its own options: a flag of an earlier connect
+	 * that never reached the handshake must not apply to this one.
+	 */
+	if (parms.discard_my_data)
+		set_bit(CONN_DISCARD_MY_DATA, &connection->flags);
+	else
+		clear_bit(CONN_DISCARD_MY_DATA, &connection->flags);
+	if (parms.tentative) {
+		set_bit(CONN_DRY_RUN, &connection->flags);
+		set_bit(CONN_DRY_RUN_LOCAL, &connection->flags);
+	} else {
+		clear_bit(CONN_DRY_RUN, &connection->flags);
+		clear_bit(CONN_DRY_RUN_LOCAL, &connection->flags);
 	}
 
 	rv = change_cstate_tag(connection, C_UNCONNECTED, CS_VERBOSE, "connect", NULL);
