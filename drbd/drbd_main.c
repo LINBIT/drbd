@@ -158,7 +158,7 @@ MODULE_PARM_DESC(protocol_version_min, protocol_version_min_desc);
 
 #define param_check_drbd_strict_names		param_check_bool
 #define param_get_drbd_strict_names		param_get_bool
-const struct kernel_param_ops param_ops_drbd_strict_names = {
+static const struct kernel_param_ops param_ops_drbd_strict_names = {
 	.set = param_set_drbd_strict_names,
 	.get = param_get_drbd_strict_names,
 };
