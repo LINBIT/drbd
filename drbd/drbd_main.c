@@ -1862,10 +1862,11 @@ int conn_send_twopc_request(struct drbd_connection *connection, struct twopc_req
 	p = conn_prepare_command(connection, sizeof(*p), DATA_STREAM);
 	if (!p)
 		return -EIO;
+	/* Not every variant fills the trailing union (P_TWOPC_PREP_RSZ). */
+	memset(p, 0, sizeof(*p));
 	p->tid = cpu_to_be32(request->tid);
 	if (connection->agreed_features & DRBD_FF_2PC_V2) {
 		p->flags = cpu_to_be32(TWOPC_HAS_FLAGS | request->flags);
-		p->_pad = 0;
 		p->s8_initiator_node_id = request->initiator_node_id;
 		p->s8_target_node_id = request->target_node_id;
 	} else {
@@ -1876,7 +1877,6 @@ int conn_send_twopc_request(struct drbd_connection *connection, struct twopc_req
 	switch (twopc->type) {
 	case TWOPC_STATE_CHANGE:
 		if (request->cmd == P_TWOPC_PREPARE) {
-			p->_compat_pad = 0;
 			p->mask = cpu_to_be32(twopc->state_change.mask.i);
 			p->val = cpu_to_be32(twopc->state_change.val.i);
 		} else { /* P_TWOPC_COMMIT */
@@ -2689,6 +2689,7 @@ int drbd_send_out_of_sync(struct drbd_peer_device *peer_device, sector_t sector,
 		return -EIO;
 	p->sector = cpu_to_be64(sector);
 	p->blksize = cpu_to_be32(size);
+	p->pad = 0;
 	return drbd_send_command(peer_device, P_OUT_OF_SYNC, DATA_STREAM);
 }
 
