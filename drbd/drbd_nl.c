@@ -6246,7 +6246,7 @@ static enum drbd_state_rv invalidate_no_resync(struct drbd_device *device)
 	begin_state_change(resource, &irq_flags, CS_VERBOSE);
 	for_each_connection(connection, resource) {
 		peer_device = conn_peer_device(connection, device->vnr);
-		if (peer_device->repl_state[NOW] >= L_ESTABLISHED) {
+		if (peer_device && peer_device->repl_state[NOW] >= L_ESTABLISHED) {
 			abort_state_change(resource, &irq_flags);
 			return SS_UNKNOWN_ERROR;
 		}
@@ -6338,6 +6338,8 @@ static int drbd_adm_invalidate(struct sk_buff *skb, struct genl_info *info)
 		do {
 			struct drbd_connection *connection;
 
+			/* Without any peer device, invalidate locally. */
+			retcode = SS_NEED_CONNECTION;
 			for_each_connection(connection, resource) {
 				struct drbd_peer_device *peer_device;
 
