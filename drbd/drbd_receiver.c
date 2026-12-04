@@ -13262,6 +13262,7 @@ int drbd_do_features(struct drbd_connection *connection)
 	/* ASSERT current == connection->receiver ... */
 	struct drbd_resource *resource = connection->resource;
 	struct p_connection_features *p;
+	u32 protocol_min, protocol_max;
 	const int expect = sizeof(struct p_connection_features);
 	struct packet_info pi;
 	int err;
@@ -13293,32 +13294,32 @@ int drbd_do_features(struct drbd_connection *connection)
 	if (err)
 		return 0;
 
-	p->protocol_min = be32_to_cpu(p->protocol_min);
-	p->protocol_max = be32_to_cpu(p->protocol_max);
-	if (p->protocol_max == 0)
-		p->protocol_max = p->protocol_min;
+	protocol_min = be32_to_cpu(p->protocol_min);
+	protocol_max = be32_to_cpu(p->protocol_max);
+	if (protocol_max == 0)
+		protocol_max = protocol_min;
 
-	if (PRO_VERSION_MAX < p->protocol_min ||
-	    drbd_protocol_version_min > p->protocol_max) {
+	if (protocol_min > PRO_VERSION_MAX ||
+	    protocol_max < drbd_protocol_version_min) {
 		drbd_err(connection, "incompatible DRBD dialects: "
 		    "I support %d-%d, peer supports %d-%d\n",
 		    drbd_protocol_version_min, PRO_VERSION_MAX,
-		    p->protocol_min, p->protocol_max);
+		    protocol_min, protocol_max);
 		return -1;
 	}
 	/* Older DRBD will always expect us to agree to their max,
 	 * if it falls within our [min, max] range.
 	 * But we have a gap in there that we do not support.
 	 */
-	if (p->protocol_max > PRO_VERSION_8_MAX &&
-	    p->protocol_max < PRO_VERSION_MIN) {
+	if (protocol_max > PRO_VERSION_8_MAX &&
+	    protocol_max < PRO_VERSION_MIN) {
 		drbd_err(connection, "incompatible DRBD 9 dialects: I support %u-%u, peer supports %u-%u\n",
 		    PRO_VERSION_MIN, PRO_VERSION_MAX,
-		    p->protocol_min, p->protocol_max);
+		    protocol_min, protocol_max);
 		return -1;
 	}
 
-	connection->agreed_pro_version = min_t(int, PRO_VERSION_MAX, p->protocol_max);
+	connection->agreed_pro_version = min_t(int, PRO_VERSION_MAX, protocol_max);
 	connection->agreed_features = PRO_FEATURES & be32_to_cpu(p->feature_flags);
 
 	if (connection->agreed_pro_version == 121 &&
@@ -13352,9 +13353,8 @@ int drbd_do_features(struct drbd_connection *connection)
 		read_unlock_irq(&resource->state_rwlock);
 
 		if (multiple) {
-			drbd_err(connection, "Peer supports protocols %d-%d, but "
-				 "multiple connections are only supported in protocol "
-				 "110 and above\n", p->protocol_min, p->protocol_max);
+			drbd_err(connection, "Peer supports protocols %d-%d, but multiple connections are only supported in protocol 110 and above\n",
+				 protocol_min, protocol_max);
 			return -1;
 		}
 	}
