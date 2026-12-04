@@ -894,7 +894,7 @@ static void set_cache_ptr_if_null(struct drbd_connection *connection,
 
 /* See set_cache_ptr_if_null(). */
 static void advance_cache_ptr(struct drbd_connection *connection,
-			      struct drbd_request __rcu **cache_ptr, struct drbd_request *req,
+			      struct drbd_request **cache_ptr, struct drbd_request *req,
 			      unsigned int is_set, unsigned int is_clear)
 {
 	struct drbd_request *old_req;
@@ -910,7 +910,7 @@ static void advance_cache_ptr(struct drbd_connection *connection,
 	spin_lock(&connection->advance_cache_ptr_lock); /* local IRQ already disabled */
 
 	rcu_read_lock();
-	old_req = rcu_dereference(*cache_ptr);
+	old_req = READ_ONCE(*cache_ptr);
 	if (old_req != req) {
 		rcu_read_unlock();
 		spin_unlock(&connection->advance_cache_ptr_lock);
