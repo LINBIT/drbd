@@ -9944,22 +9944,27 @@ drbd_commit_size_change(struct drbd_device *device, struct resize_parms *rs, u64
 	rcu_read_unlock();
 
 	if (my_usize != tr->user_size) {
+		struct drbd_resource *resource = device->resource;
 		struct disk_conf *old_disk_conf, *new_disk_conf;
 
 		drbd_info(device, "New u_size %llu sectors\n",
 			  (unsigned long long)tr->user_size);
 
 		new_disk_conf = kzalloc_obj(struct disk_conf);
+		mutex_lock(&resource->conf_update);
+		old_disk_conf = rcu_dereference_protected(device->ldev->disk_conf,
+							  lockdep_is_held(&resource->conf_update));
 		if (!new_disk_conf) {
-			device->ldev->disk_conf->disk_size = tr->user_size;
+			old_disk_conf->disk_size = tr->user_size;
+			mutex_unlock(&resource->conf_update);
 			goto cont;
 		}
 
-		old_disk_conf = device->ldev->disk_conf;
 		*new_disk_conf = *old_disk_conf;
 		new_disk_conf->disk_size = tr->user_size;
 
 		rcu_assign_pointer(device->ldev->disk_conf, new_disk_conf);
+		mutex_unlock(&resource->conf_update);
 		kvfree_rcu_mightsleep(old_disk_conf);
 	}
 cont:
