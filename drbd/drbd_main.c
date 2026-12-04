@@ -6230,6 +6230,7 @@ u64 drbd_uuid_resync_finished(struct drbd_peer_device *peer_device)
 	int i;
 	u64 ss_nz_bm; /* sync_source has non zero bitmap for. expressed as nodemask */
 	u64 pwcu; /* peers with current uuid */
+	u64 behind, in_sync;
 	u64 newer;
 
 	spin_lock_irqsave(&device->ldev->md.uuid_lock, flags);
@@ -6246,7 +6247,14 @@ u64 drbd_uuid_resync_finished(struct drbd_peer_device *peer_device)
 	ss_nz_bm = __test_bitmap_slots_of_peer(peer_device);
 	pwcu = peers_with_current_uuid(device, peer_device->current_uuid);
 
-	newer = __set_bitmap_slots(device, peer_device->rs_start_uuid, ss_nz_bm & ~pwcu);
+	/* A peer without a bitmap UUID was in sync with us up to now. That is
+	 * no longer the generation of rs_start_uuid when another resync
+	 * finished while this one was paused.
+	 */
+	behind = ss_nz_bm & ~pwcu;
+	in_sync = behind & ~__test_bitmap_slots(device);
+	newer = __set_bitmap_slots(device, drbd_current_uuid(device), in_sync);
+	newer |= __set_bitmap_slots(device, peer_device->rs_start_uuid, behind & ~in_sync);
 	__set_bitmap_slots(device, 0, ~ss_nz_bm | pwcu);
 	__drbd_uuid_set_current(device, peer_device->current_uuid);
 	spin_unlock_irqrestore(&device->ldev->md.uuid_lock, flags);
