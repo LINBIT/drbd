@@ -2506,8 +2506,17 @@ int w_e_end_ov_req(struct drbd_work *w, int cancel)
 	}
 
 	dagtag_result = find_current_dagtag(peer_device->device->resource);
-	if (dagtag_result.err)
+	if (dagtag_result.err) {
+		/*
+		 * No dagtag orders the reply after the writes of two
+		 * Primaries. Skip the block as for a conflict; the verify
+		 * source waits for an answer to every request.
+		 */
+		drbd_verify_skipped_block(peer_device, sector, size);
+		verify_progress(peer_device, sector, size);
+		err = drbd_send_ack(peer_device, P_RS_CANCEL, peer_req);
 		goto out;
+	}
 
 	digest_size = crypto_shash_digestsize(peer_device->connection->verify_tfm);
 	/* FIXME if this allocation fails, online verify will not terminate! */
