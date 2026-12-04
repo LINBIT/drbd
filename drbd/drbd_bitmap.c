@@ -469,14 +469,17 @@ static inline unsigned int word32_in_page(unsigned long word)
 /* The bits below bm_bits of the 32 bit word that starts at first_bit;
  * the last word of a slot may extend past the device end.
  */
-static u32 word32_in_range_mask(struct drbd_bitmap *bitmap, unsigned long first_bit)
+static __le32 word32_in_range_mask(struct drbd_bitmap *bitmap, unsigned long first_bit)
 {
 	if (first_bit >= bitmap->bm_bits)
 		return 0;
 	if (bitmap->bm_bits - first_bit >= 32)
-		return ~0U;
+		return cpu_to_le32(~0U);
 	return cpu_to_le32((1U << (bitmap->bm_bits - first_bit)) - 1);
 }
+
+/* The population count of a bitmap word does not depend on its byte order. */
+#define hweight_le32(w) hweight32((__force u32)(w))
 
 static inline unsigned long last_bit_on_page(struct drbd_bitmap *bitmap,
 					     unsigned int bitmap_index,
@@ -525,16 +528,16 @@ static void bm_unmap(struct drbd_bitmap *bitmap, void *addr)
  */
 static inline unsigned long find_next_bit_le32(const __le32 *addr)
 {
-	uint32_t val = *addr;
+	__le32 val = *addr;
 
 	return val ? __ffs(le32_to_cpu(val)) : 32;
 }
 
 static inline unsigned long find_next_zero_bit_le32(const __le32 *addr)
 {
-	uint32_t val = *addr;
+	__le32 val = *addr;
 
-	return val == ~0U ? 32 : ffz(le32_to_cpu(val));
+	return val == cpu_to_le32(~0U) ? 32 : ffz(le32_to_cpu(val));
 }
 
 
@@ -617,21 +620,21 @@ ____bm_op(struct drbd_device *device, unsigned int bitmap_index, unsigned long s
 
 			switch (op) {
 			case BM_OP_CLEAR:
-				count += hweight32(*p);
+				count += hweight_le32(*p);
 				*p = 0;
 				break;
 			case BM_OP_SET:
-				count += hweight32(~*p);
+				count += hweight_le32(~*p);
 				*p = -1;
 				break;
 			case BM_OP_TEST:
 				BUG();
 				break;
 			case BM_OP_COUNT:
-				total += hweight32(*p);
+				total += hweight_le32(*p);
 				break;
 			case BM_OP_MERGE:
-				count += hweight32(~*p & *buffer);
+				count += hweight_le32(~*p & *buffer);
 				*p |= *buffer++;
 				break;
 			case BM_OP_EXTRACT:
@@ -691,7 +694,7 @@ ____bm_op(struct drbd_device *device, unsigned int bitmap_index, unsigned long s
 				__le32 *p = (__le32 *)addr + (bit_in_page >> 5);
 				__le32 b = *buffer++ & cpu_to_le32((1 << (end - start + 1)) - 1);
 
-				count += hweight32(~*p & b);
+				count += hweight_le32(~*p & b);
 				*p |= b;
 
 				start = end + 1;
@@ -873,12 +876,12 @@ static void bm_clear_surplus_bits(struct drbd_device *device)
 	for (; word_nr < words32_total; word_nr++) {
 		unsigned int page_nr = word32_to_page(word_nr);
 		unsigned long first_bit = (word_nr / bitmap->bm_max_peers) << 5;
-		u32 mask = word32_in_range_mask(bitmap, first_bit);
-		u32 *addr = bm_map(bitmap, page_nr);
-		u32 *word = &addr[word32_in_page(word_nr)];
+		__le32 mask = word32_in_range_mask(bitmap, first_bit);
+		__le32 *addr = bm_map(bitmap, page_nr);
+		__le32 *word = &addr[word32_in_page(word_nr)];
 
 		if (*word & ~mask) {
-			cleared += hweight32(*word & ~mask);
+			cleared += hweight_le32(*word & ~mask);
 			*word &= mask;
 			bm_set_page_need_writeout(bitmap, page_nr);
 		}
@@ -1890,7 +1893,7 @@ static void __bm_slot_op(struct drbd_device *device, unsigned int from_index,
 	unsigned long word_nr, from_word_nr, to_word_nr, words32_total;
 	unsigned long first_bit = 0;
 	unsigned int from_page_nr, to_page_nr, current_page_nr;
-	u32 data_word, *addr, *to_word;
+	__le32 data_word, *addr, *to_word;
 
 	words32_total = bitmap->bm_words * sizeof(unsigned long) / sizeof(u32);
 	spin_lock_irq(&bitmap->bm_all_slots_lock);
@@ -1939,7 +1942,7 @@ static void __bm_slot_op(struct drbd_device *device, unsigned int from_index,
 				bm_set_page_need_writeout(bitmap, current_page_nr);
 			*to_word = data_word;
 		}
-		bitmap->bm_set[to_index] += hweight32(data_word);
+		bitmap->bm_set[to_index] += hweight_le32(data_word);
 	}
 	bm_unmap(bitmap, addr);
 	if (op == BM_SLOT_COPY && bitmap->bm_set[to_index] == 0)
