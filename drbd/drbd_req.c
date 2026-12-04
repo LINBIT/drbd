@@ -969,9 +969,19 @@ static unsigned int req_payload_sectors(struct drbd_request *req)
 	return req->i.size >> 9;
 }
 
-static bool drbd_sender_needs_master_bio(unsigned int net_rq_state)
+/*
+ * The sender needs the master bio of every queued request except the writes
+ * it only announces with P_OUT_OF_SYNC. Those are the writes that do not
+ * expect a barrier ack; they are queued only once they are done. Do not look
+ * at RQ_NET_DONE: a peer's reply (P_DATA_REPLY, P_NEG_DREPLY) or
+ * CANCEL_SUSPENDED_IO may set it before the sender has handed the request
+ * over, and the request must not complete before that.
+ */
+static bool drbd_sender_needs_master_bio(const struct drbd_request *req,
+					 unsigned int net_rq_state)
 {
-	return (net_rq_state & RQ_NET_QUEUED) && !(net_rq_state & RQ_NET_DONE);
+	return (net_rq_state & RQ_NET_QUEUED) &&
+	       (!(req->local_rq_state & RQ_WRITE) || (net_rq_state & RQ_EXP_BARR_ACK));
 }
 
 /* Once nothing is in flight to the peer, start the resync for every L_AHEAD peer device */
@@ -1066,7 +1076,8 @@ static void mod_rq_state(struct drbd_request *req, struct bio_and_error *m,
 		refcount_inc(&req->oos_send_ref);
 	}
 
-	if (!drbd_sender_needs_master_bio(old_net) && drbd_sender_needs_master_bio(new_net)) {
+	if (!drbd_sender_needs_master_bio(req, old_net) &&
+	    drbd_sender_needs_master_bio(req, new_net)) {
 		/*
 		 * This completion ref is necessary to avoid premature
 		 * completion in case a WRITE_ACKED_BY_PEER comes in before the
@@ -1136,7 +1147,8 @@ static void mod_rq_state(struct drbd_request *req, struct bio_and_error *m,
 				  req, RQ_NET_QUEUED | RQ_NET_READY, 0);
 	}
 
-	if (drbd_sender_needs_master_bio(old_net) && !drbd_sender_needs_master_bio(new_net))
+	if (drbd_sender_needs_master_bio(req, old_net) &&
+	    !drbd_sender_needs_master_bio(req, new_net))
 		++c_put;
 
 	/* ap_in_flight holds the payload of the requests on the wire towards
