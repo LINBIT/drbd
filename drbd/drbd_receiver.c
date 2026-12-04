@@ -10613,6 +10613,82 @@ void drbd_try_get_resynced_work_fn(struct work_struct *ws)
 	kref_put(&device->kref, drbd_destroy_device);
 }
 
+/*
+ * Our disk rose to UpToDate next to an Established, Outdated peer. At equal
+ * current UUIDs the peer would lift its mark without a resync. With bits on
+ * the connection, become its sync source, as invalidate-remote does. Without
+ * bits, let the peer run the handshake, which lifts its mark, and record that
+ * here as well (drbd_predict_peer_upgrade()). On an older generation, the
+ * peer is resynced from us. Otherwise leave the peer Outdated: a GOT_STABLE
+ * would let it lift its mark without looking at any bits (sanitize_state()).
+ */
+static void rehandshake_outdated_peer(struct drbd_peer_device *peer_device)
+{
+	struct drbd_device *device = peer_device->device;
+	enum sync_strategy strategy;
+	unsigned long bits;
+	enum sync_rule rule;
+	int peer_node_id;
+
+	if (peer_device->repl_state[NOW] != L_ESTABLISHED ||
+	    peer_device->disk_state[NOW] != D_OUTDATED ||
+	    device->disk_state[NOW] != D_UP_TO_DATE)
+		return;
+
+	strategy = drbd_handshake(peer_device, &rule, &peer_node_id, false);
+	bits = drbd_bm_total_weight(peer_device);
+	if (strategy == NO_SYNC && !bits && !peer_device->dirty_bits) {
+		drbd_send_uuids(peer_device, UUID_FLAG_RESYNC, 0);
+		drbd_predict_peer_upgrade(peer_device);
+		return;
+	}
+
+	/* The peer is on an older generation. It is not stable next to a
+	 * Primary, so it does not answer GOT_STABLE with a handshake. Both
+	 * sides run the after-unstable handshake, as after a GOT_STABLE.
+	 */
+	if (strategy_descriptor(strategy).is_sync_source) {
+		drbd_send_uuids(peer_device, UUID_FLAG_RESYNC, 0);
+		drbd_resync(peer_device, AFTER_UNSTABLE);
+		return;
+	}
+
+	/* A bitmap-based resync from Established needs protocol 120 */
+	if (strategy != NO_SYNC || peer_device->connection->agreed_pro_version < 120)
+		return;
+
+	drbd_info(peer_device, "Outdated peer, out of sync: %lu bits here, %llu at the peer; resyncing\n",
+		  bits, (unsigned long long)peer_device->dirty_bits);
+	drbd_suspend_io(device, READ_AND_WRITE);
+	wait_event(device->misc_wait, !atomic_read(&device->pending_bitmap_work.n));
+	drbd_flush_workqueue(&peer_device->connection->sender_work);
+	stable_change_repl_state(peer_device, L_WF_BITMAP_S,
+				 CS_VERBOSE | CS_CLUSTER_WIDE | CS_WAIT_COMPLETE | CS_SERIALIZE,
+				 "outdated-peer");
+	drbd_resume_io(device);
+}
+
+/*
+ * Not on the worker thread: the cluster-wide state change waits for its
+ * after-state-change work, which the worker runs.
+ */
+void drbd_rehandshake_work_fn(struct work_struct *ws)
+{
+	struct drbd_device *device =
+		container_of(ws, struct drbd_device, rehandshake_work);
+	struct drbd_peer_device *peer_device;
+	u64 im;
+
+	for_each_peer_device_ref(peer_device, im, device) {
+		if (test_and_clear_bit(REHANDSHAKE_OUTDATED, peer_device->flags) &&
+		    get_ldev(device)) {
+			rehandshake_outdated_peer(peer_device);
+			put_ldev(device);
+		}
+	}
+	kref_put(&device->kref, drbd_destroy_device);
+}
+
 static void finish_nested_twopc(struct drbd_connection *connection)
 {
 	struct drbd_resource *resource = connection->resource;
