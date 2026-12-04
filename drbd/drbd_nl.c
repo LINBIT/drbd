@@ -5034,7 +5034,7 @@ static int adm_new_connection(struct drbd_config_context *adm_ctx, struct genl_i
 	unsigned int peer_devices = 0;
 	struct drbd_device *device;
 	struct drbd_peer_device *peer_device;
-	struct net_conf *old_net_conf, *new_net_conf = NULL;
+	struct net_conf *new_net_conf = NULL;
 	struct crypto crypto = { NULL, };
 	struct drbd_connection *connection;
 	enum drbd_ret_code retcode;
@@ -5093,6 +5093,36 @@ static int adm_new_connection(struct drbd_config_context *adm_ctx, struct genl_i
 		goto unlock_fail_free_connection;
 
 	((char *)new_net_conf->shared_secret)[SHARED_SECRET_MAX-1] = 0;
+
+	/*
+	 * Readers find the connection on resource->connections and its peer
+	 * devices on device->peer_devices under RCU alone, and dereference
+	 * net_conf without a NULL check. So net_conf has to be in place before
+	 * either list_add_rcu() below.
+	 */
+	transport = &connection->transport;
+	err = transport->class->ops.net_conf_change(transport, new_net_conf);
+	if (err) {
+		drbd_msg_sprintf_info(adm_ctx->reply_skb, "transport net_conf_change failed: %d",
+				      err);
+		retcode = ERR_INVALID_REQUEST;
+		goto unlock_fail_free_connection;
+	}
+
+	rcu_assign_pointer(transport->net_conf, new_net_conf);
+	connection->fencing_policy = new_net_conf->fencing_policy;
+
+	connection->cram_hmac_tfm = crypto.cram_hmac_tfm;
+	connection->integrity_tfm = crypto.integrity_tfm;
+	connection->csums_tfm = crypto.csums_tfm;
+	connection->verify_tfm = crypto.verify_tfm;
+
+	/*
+	 * Transferred ownership: on failure from here on, drbd_unregister_connection()
+	 * frees the crypto and drbd_destroy_connection() the net_conf.
+	 */
+	new_net_conf = NULL;
+	memset(&crypto, 0, sizeof(crypto));
 
 	idr_for_each_entry(&adm_ctx->resource->devices, device, i) {
 		int id;
@@ -5180,34 +5210,6 @@ static int adm_new_connection(struct drbd_config_context *adm_ctx, struct genl_i
 
 	list_add_tail_rcu(&connection->connections, &adm_ctx->resource->connections);
 	write_unlock_irq(&adm_ctx->resource->state_rwlock);
-
-	transport = &connection->transport;
-	old_net_conf = rcu_dereference_protected(transport->net_conf,
-						 lockdep_is_held(&adm_ctx->resource->conf_update));
-	if (old_net_conf) {
-		retcode = ERR_NET_CONFIGURED;
-		goto unlock_fail_free_connection;
-	}
-
-	err = transport->class->ops.net_conf_change(transport, new_net_conf);
-	if (err) {
-		drbd_msg_sprintf_info(adm_ctx->reply_skb, "transport net_conf_change failed: %d",
-				      err);
-		retcode = ERR_INVALID_REQUEST;
-		goto unlock_fail_free_connection;
-	}
-
-	rcu_assign_pointer(transport->net_conf, new_net_conf);
-	connection->fencing_policy = new_net_conf->fencing_policy;
-
-	connection->cram_hmac_tfm = crypto.cram_hmac_tfm;
-	connection->integrity_tfm = crypto.integrity_tfm;
-	connection->csums_tfm = crypto.csums_tfm;
-	connection->verify_tfm = crypto.verify_tfm;
-
-	/* transferred ownership. prevent double cleanup. */
-	new_net_conf = NULL;
-	memset(&crypto, 0, sizeof(crypto));
 
 	if (connection->peer_node_id > adm_ctx->resource->max_node_id)
 		adm_ctx->resource->max_node_id = connection->peer_node_id;
