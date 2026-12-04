@@ -914,6 +914,37 @@ bm_op(struct drbd_device *device, struct drbd_bitmap *bitmap, unsigned int bitma
 	____bm_op(device, bitmap, bitmap_index, start, end, op, buffer)
 #endif
 
+/* Clear the bits past bm_bits in the last words of every slot. Meta data
+ * tools may have set them, and no bitmap operation would clear them.
+ */
+static void bm_clear_surplus_bits(struct drbd_device *device)
+{
+	struct drbd_bitmap *bitmap = device->bitmap;
+	unsigned long words32_total = bitmap->bm_words * sizeof(unsigned long) / sizeof(u32);
+	unsigned long word_nr = interleaved_word32(bitmap, 0, bitmap->bm_bits);
+	unsigned long cleared = 0;
+
+	spin_lock_irq(&bitmap->bm_lock);
+	for (; word_nr < words32_total; word_nr++) {
+		unsigned int page_nr = word32_to_page(word_nr);
+		unsigned long first_bit = (word_nr / bitmap->bm_max_peers) << 5;
+		u32 mask = word32_in_range_mask(bitmap, first_bit);
+		u32 *addr = bm_map(bitmap, page_nr);
+		u32 *word = &addr[word32_in_page(word_nr)];
+
+		if (*word & ~mask) {
+			cleared += hweight32(*word & ~mask);
+			*word &= mask;
+			bm_set_page_need_writeout(bitmap, page_nr);
+		}
+		bm_unmap(bitmap, addr);
+	}
+	spin_unlock_irq(&bitmap->bm_lock);
+
+	if (cleared)
+		drbd_info(device, "cleared %lu bitmap bits past the device end\n", cleared);
+}
+
 /* you better not modify the bitmap while this is running,
  * or its results will be stale */
 static void bm_count_bits(struct drbd_device *device, struct drbd_bitmap *bitmap)
@@ -1653,6 +1684,7 @@ static int bm_rw_range(struct drbd_device *device, unsigned int start_page, unsi
 		unsigned int ms;
 
 		now = jiffies;
+		bm_clear_surplus_bits(device);
 		bm_count_bits(device, b);
 		ms = jiffies_to_msecs(jiffies - now);
 		/* If we can count quickly, there is no need to report this either */
