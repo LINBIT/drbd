@@ -213,6 +213,9 @@ struct drbd_work;
 bool resource_is_suspended(struct drbd_resource *resource,
 			   enum which_state which);
 bool is_suspended_fen(struct drbd_resource *resource, enum which_state which);
+int scnprintf_io_suspend_flags(char *buffer, size_t size,
+			       struct drbd_resource *resource,
+			       enum which_state which);
 
 enum dds_flags;
 enum determine_dev_size;
