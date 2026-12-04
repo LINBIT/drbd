@@ -3366,6 +3366,22 @@ bool drbd_stable_sync_source_present(struct drbd_peer_device *except_peer_device
 
 static void do_start_resync(struct drbd_peer_device *peer_device)
 {
+	enum drbd_repl_state repl_state = peer_device->repl_state[NOW];
+
+	/* A Behind->SyncTarget or Ahead->SyncSource start can outlive the resync
+	 * it asked for: the postpone condition below is then satisfied by that
+	 * very resync until it ends, and the start fires from Established.
+	 * Retries from drbd_start_resync() (B_RS_H_DONE) may start from other
+	 * states.
+	 */
+	if (!test_bit(B_RS_H_DONE, peer_device->flags) &&
+	    repl_state != L_BEHIND && repl_state != L_AHEAD) {
+		drbd_info(peer_device, "dropping stale start_resync (%s, %lu bits)\n",
+			  drbd_repl_str(repl_state), drbd_bm_total_weight(peer_device));
+		clear_bit(AHEAD_TO_SYNC_SOURCE, peer_device->flags);
+		return;
+	}
+
 	/*
 	 * Postpone resync in any of these situations:
 	 * - There is still activity from a previous resync according to rs_pending_cnt.
