@@ -371,7 +371,7 @@ struct drbd_path *__drbd_next_path_ref(struct drbd_path *drbd_path,
 		struct list_head *pos;
 		bool in_list;
 
-		pos = list_next_rcu(&drbd_path->list);
+		pos = rcu_dereference(list_next_rcu(&drbd_path->list));
 		/* Ensure list head is read before flag. */
 		smp_rmb();
 		in_list = !test_bit(TR_UNREGISTERED, &drbd_path->flags);

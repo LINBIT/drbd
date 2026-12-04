@@ -212,7 +212,7 @@ struct drbd_connection *__drbd_next_connection_ref(u64 *visited,
 		struct list_head *pos;
 		bool previous_visible; /* on the resources connections list */
 
-		pos = list_next_rcu(&connection->connections);
+		pos = rcu_dereference(list_next_rcu(&connection->connections));
 		/* follow the pointer first, then check if the previous element was
 		   still an element on the list of visible connections. */
 		smp_rmb();
@@ -263,7 +263,7 @@ struct drbd_peer_device *__drbd_next_peer_device_ref(u64 *visited,
 		struct list_head *pos;
 		bool previous_visible;
 
-		pos = list_next_rcu(&peer_device->peer_devices);
+		pos = rcu_dereference(list_next_rcu(&peer_device->peer_devices));
 		smp_rmb();
 		previous_visible = !test_bit(C_UNREGISTERED, &peer_device->connection->flags);
 
