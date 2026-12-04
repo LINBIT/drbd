@@ -1339,8 +1339,8 @@ abort:
 
 static unsigned int decode_header_size(const void *header)
 {
-	const u32 first_dword = *(u32 *)header;
-	const u16 first_word = *(u16 *)header;
+	const __be32 first_dword = *(__be32 *)header;
+	const __be16 first_word = *(__be16 *)header;
 
 	return first_dword == cpu_to_be32(DRBD_MAGIC_100) ? sizeof(struct p_header100) :
 		first_word == cpu_to_be16(DRBD_MAGIC_BIG) ? sizeof(struct p_header95) :
@@ -1349,8 +1349,8 @@ static unsigned int decode_header_size(const void *header)
 
 static int __decode_header(const void *header, struct packet_info *pi)
 {
-	const u32 first_dword = *(u32 *)header;
-	const u16 first_word = *(u16 *)header;
+	const __be32 first_dword = *(__be32 *)header;
+	const __be16 first_word = *(__be16 *)header;
 	unsigned int header_size;
 	int header_version;
 
@@ -3546,7 +3546,7 @@ static int receive_DataReply(struct drbd_connection *connection, struct packet_i
  * @block_id:	Id, big endian byte order
  */
 static int _drbd_send_ack(struct drbd_peer_device *peer_device, enum drbd_packet cmd,
-			  u64 sector, u32 blksize, u64 block_id)
+			  __be64 sector, __be32 blksize, u64 block_id)
 {
 	struct p_block_ack *p;
 
@@ -3622,7 +3622,7 @@ int drbd_send_ov_result(struct drbd_peer_device *peer_device, sector_t sector, i
 		return _drbd_send_ack(peer_device, P_OV_RESULT,
 				cpu_to_be64(sector),
 				cpu_to_be32(blksize),
-				cpu_to_be64(drbd_ov_result_to_block_id(result)));
+				(__force u64)cpu_to_be64(drbd_ov_result_to_block_id(result)));
 
 	if (peer_device->repl_state[NOW] < L_ESTABLISHED)
 		return -EIO;
@@ -13408,7 +13408,7 @@ int drbd_do_auth(struct drbd_connection *connection)
 
 struct auth_challenge {
 	char d[CHALLENGE_LEN];
-	u32 i;
+	__be32 i;
 } __attribute__((packed));
 
 int drbd_do_auth(struct drbd_connection *connection)
@@ -14527,7 +14527,7 @@ static int got_OVResult(struct drbd_connection *connection, struct packet_info *
 		size = be32_to_cpu(p->blksize);
 		block_id = ID_SYNCER;
 		seq_num = be32_to_cpu(p->seq_num);
-		result = drbd_block_id_to_ov_result(be64_to_cpu(p->block_id));
+		result = drbd_block_id_to_ov_result(be64_to_cpu((__force __be64)p->block_id));
 	} else { /* P_OV_RESULT_ID */
 		struct p_ov_result *p = pi->data;
 
