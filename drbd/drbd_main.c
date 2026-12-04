@@ -318,6 +318,22 @@ static void dump_epoch(struct drbd_resource *resource, int node_id, int epoch)
 	}
 }
 
+/* The peer device of @connection for the device of @req. A del-minor removes
+ * the device from connection->peer_devices while its requests may still be in
+ * the transfer log; its peer devices live as long as the device, which the
+ * request holds a reference on. Caller holds rcu_read_lock().
+ */
+static struct drbd_peer_device *
+tl_peer_device(struct drbd_connection *connection, struct drbd_request *req)
+{
+	struct drbd_peer_device *peer_device;
+
+	peer_device = conn_peer_device(connection, req->device->vnr);
+	if (peer_device && peer_device->device == req->device)
+		return peer_device;
+	return peer_device_by_node_id(req->device, connection->peer_node_id);
+}
+
 /**
  * tl_release() - mark as BARRIER_ACKED all requests in the corresponding transfer log epoch
  * @connection:	DRBD connection.
@@ -469,7 +485,7 @@ int tl_release(struct drbd_connection *connection,
 
 		if (req->epoch != expect_epoch)
 			break;
-		peer_device = conn_peer_device(connection, req->device->vnr);
+		peer_device = tl_peer_device(connection, req);
 		req_mod(req, BARRIER_ACKED, peer_device);
 		if (req == req_y)
 			break;
@@ -522,7 +538,7 @@ void __tl_walk(struct drbd_resource *const resource,
 			continue;
 
 		peer_device = connection == NULL ? NULL :
-			conn_peer_device(connection, req->device->vnr);
+			tl_peer_device(connection, req);
 		_req_mod(req, what, peer_device);
 		kref_put(&req->kref, drbd_req_destroy);
 	}
