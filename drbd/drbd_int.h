@@ -3495,11 +3495,12 @@ static inline bool drbd_suspended(struct drbd_device *device)
 
 static inline bool may_inc_ap_bio(struct drbd_device *device)
 {
+	/* Before cached_err_io: a request to be failed is executed first. */
+	if (atomic_read(&device->suspend_cnt))
+		return false;
 	if (device->cached_err_io)
 		return true;
 	if (drbd_suspended(device))
-		return false;
-	if (atomic_read(&device->suspend_cnt))
 		return false;
 
 	/* to avoid potential deadlock or bitmap corruption,
