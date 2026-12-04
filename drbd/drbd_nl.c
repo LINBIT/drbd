@@ -7514,6 +7514,10 @@ static int drbd_adm_start_ov(struct sk_buff *skb, struct genl_info *info)
 			goto out;
 		}
 	}
+	if (device->disk_state[NOW] < D_INCONSISTENT) {
+		retcode = ERR_NO_DISK;
+		goto out;
+	}
 	if (mutex_lock_interruptible(&adm_ctx.resource->adm_mutex)) {
 		retcode = ERR_INTR;
 		goto out;
@@ -7523,13 +7527,21 @@ static int drbd_adm_start_ov(struct sk_buff *skb, struct genl_info *info)
 	peer_device->ov_start_sector = parms.ov_start_sector & ~(BM_SECT_PER_BIT-1);
 	peer_device->ov_stop_sector = parms.ov_stop_sector;
 
-	/* If there is still bitmap IO pending, e.g. previous resync or verify
-	 * just being finished, wait for it before requesting a new resync. */
-	drbd_suspend_io(device, READ_AND_WRITE);
-	wait_event(device->misc_wait, !atomic_read(&device->pending_bitmap_work.n));
-	rv = stable_change_repl_state(peer_device,
-		L_VERIFY_S, CS_VERBOSE | CS_WAIT_COMPLETE | CS_SERIALIZE, "verify");
-	drbd_resume_io(device);
+	/* sanitize_state() would turn a verify toward a diskless peer into a
+	 * state change that changes nothing, and report success.
+	 */
+	if (peer_device->disk_state[NOW] < D_INCONSISTENT) {
+		rv = SS_NO_REMOTE_DISK;
+	} else {
+		/* If there is still bitmap IO pending, e.g. previous resync or verify
+		 * just being finished, wait for it before requesting a new resync.
+		 */
+		drbd_suspend_io(device, READ_AND_WRITE);
+		wait_event(device->misc_wait, !atomic_read(&device->pending_bitmap_work.n));
+		rv = stable_change_repl_state(peer_device,
+			L_VERIFY_S, CS_VERBOSE | CS_WAIT_COMPLETE | CS_SERIALIZE, "verify");
+		drbd_resume_io(device);
+	}
 
 	mutex_unlock(&adm_ctx.resource->adm_mutex);
 	drbd_adm_finish(&adm_ctx, info, rv);

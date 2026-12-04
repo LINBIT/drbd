@@ -5383,6 +5383,18 @@ static int w_after_state_change(struct drbd_work *w, int unused)
 						&peer_device->resync_work);
 			}
 
+			if (repl_state[OLD] != L_VERIFY_S && repl_state[OLD] != L_VERIFY_T &&
+			    (repl_state[NEW] == L_VERIFY_S || repl_state[NEW] == L_VERIFY_T) &&
+			    get_ldev(device)) {
+				u64 my_uuid = drbd_current_uuid(device) & ~UUID_PRIMARY;
+				u64 peer_uuid = peer_device->current_uuid & ~UUID_PRIMARY;
+
+				if (my_uuid != peer_uuid)
+					drbd_warn(peer_device, "Online verify between different current UUIDs: %016llX, peer %016llX\n",
+						  my_uuid, peer_uuid);
+				put_ldev(device);
+			}
+
 			if (!repl_is_sync(repl_state[OLD]) && repl_is_sync(repl_state[NEW]))
 				/* ldev_safe: ref from extra_ldev_ref_for_after_state_chg() */
 				drbd_run_resync(peer_device, repl_state[NEW]);
