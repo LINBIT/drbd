@@ -6656,8 +6656,8 @@ static void forget_bitmap(struct drbd_device *device, int node_id)
 static int copy_bitmap(struct drbd_peer_device *receiving_pd, int from_id, int to_id)
 {
 	struct drbd_device *device = receiving_pd->device;
-	struct drbd_peer_device *peer_device = peer_device_by_node_id(device, to_id);
 	struct drbd_peer_md *peer_md = device->ldev->md.peers;
+	struct drbd_peer_device *peer_device;
 	u64 previous_bitmap_uuid;
 	int from_index, to_index;
 	const char *from_name, *to_name;
@@ -6666,6 +6666,11 @@ static int copy_bitmap(struct drbd_peer_device *receiving_pd, int from_id, int t
 	err = suspend_io_uuid_unlocked(receiving_pd);
 	if (err)
 		return err;
+
+	/* Look the peer up only now: the drain sleeps without uuid_lock, and a
+	 * concurrent del-peer may free the peer device of to_id meanwhile.
+	 */
+	peer_device = peer_device_by_node_id(device, to_id);
 
 	previous_bitmap_uuid = peer_md[to_id].bitmap_uuid;
 	from_index = peer_md[from_id].bitmap_index;
