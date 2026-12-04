@@ -1014,6 +1014,8 @@ struct drbd_cbt_md {
 	s32 bitmap_index;
 };
 
+#define DRBD_RETIRED_UUIDS 16
+
 struct drbd_md {
 	u64 md_offset;		/* sector offset to 'super' block */
 
@@ -1038,6 +1040,9 @@ struct drbd_md {
 	struct drbd_peer_md peers[DRBD_NODE_ID_MAX];
 	u64 history_uuids[HISTORY_UUIDS];
 	struct drbd_cbt_md cbt;
+	/* Current UUIDs this node left since attach, oldest first. Not on disk. */
+	u64 retired_uuids[DRBD_RETIRED_UUIDS];
+	unsigned int retired_count;
 
 	/* cached value of bdev->disk_conf->meta_dev_idx */
 	s32 meta_dev_idx;

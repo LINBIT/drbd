@@ -5166,8 +5166,39 @@ u64 _drbd_uuid_pull_history(struct drbd_peer_device *peer_device)
 	return first_history_uuid;
 }
 
+static int retired_uuid_pos(struct drbd_md *md, u64 uuid)
+{
+	int i;
+
+	for (i = 0; i < md->retired_count; i++)
+		if ((md->retired_uuids[i] & ~UUID_PRIMARY) == (uuid & ~UUID_PRIMARY))
+			return i;
+	return -1;
+}
+
+/* Record the current UUID as retired, before @val replaces it */
+static void retire_current_uuid(struct drbd_md *md, u64 val)
+{
+	u64 old = md->current_uuid;
+
+	if ((old & ~UUID_PRIMARY) == (val & ~UUID_PRIMARY))
+		return;
+	/* A return to a UUID held before: the record up to here gives no order */
+	if (retired_uuid_pos(md, val) != -1)
+		md->retired_count = 0;
+	if ((old & ~UUID_PRIMARY) == 0 || old == UUID_JUST_CREATED)
+		return;
+	if (md->retired_count == ARRAY_SIZE(md->retired_uuids)) {
+		md->retired_count--;
+		memmove(&md->retired_uuids[0], &md->retired_uuids[1],
+			md->retired_count * sizeof(md->retired_uuids[0]));
+	}
+	md->retired_uuids[md->retired_count++] = old;
+}
+
 static void __drbd_uuid_set_current(struct drbd_device *device, u64 val)
 {
+	retire_current_uuid(&device->ldev->md, val);
 	drbd_md_mark_dirty(device);
 	if (device->resource->role[NOW] == R_PRIMARY)
 		val |= UUID_PRIMARY;
@@ -6557,6 +6588,40 @@ found:
 	return modified;
 }
 
+/* The peer reports a current UUID this node has left since. If this node held
+ * the bitmap UUID of the peer's slot before that UUID, the bits of the slot
+ * cover what the peer lacks: name the UUID the peer holds, keep the bits.
+ */
+static bool advance_bitmap_uuid(struct drbd_peer_device *peer_device)
+{
+	struct drbd_device *device = peer_device->device;
+	struct drbd_md *md = &device->ldev->md;
+	struct drbd_peer_md *peer_md = &md->peers[peer_device->node_id];
+	const int my_node_id = device->resource->res_opts.node_id;
+	u64 previous = peer_md->bitmap_uuid;
+	int slot_pos, peer_pos;
+
+	if (peer_device->repl_state[NOW] < L_ESTABLISHED ||
+	    peer_device->bitmap_uuids[my_node_id] != 0 ||
+	    (peer_device->uuid_flags & UUID_FLAG_SYNC_TARGET) ||
+	    (peer_device->comm_uuid_flags & UUID_FLAG_SYNC_TARGET))
+		return false;
+
+	slot_pos = retired_uuid_pos(md, previous);
+	peer_pos = retired_uuid_pos(md, peer_device->current_uuid);
+	if (slot_pos == -1 || peer_pos <= slot_pos)
+		return false;
+
+	/* Not drbd_set_peer_bitmap_uuid(): the dagtag still says where the bits start */
+	peer_md->bitmap_uuid = md->retired_uuids[peer_pos];
+	_drbd_uuid_push_history(device, previous);
+	drbd_md_mark_dirty(device);
+	drbd_info(peer_device, "Advanced bitmap UUID from %016llX to %016llX\n",
+		  (unsigned long long)previous,
+		  (unsigned long long)peer_md->bitmap_uuid);
+	return true;
+}
+
 int drbd_uuid_detect_finished_resyncs(struct drbd_peer_device *peer_device)
 {
 	u64 peer_current_uuid = peer_device->current_uuid & ~UUID_PRIMARY;
@@ -6565,6 +6630,7 @@ int drbd_uuid_detect_finished_resyncs(struct drbd_peer_device *peer_device)
 	const int my_node_id = device->resource->res_opts.node_id;
 	bool write_bm = false;
 	bool filled = false;
+	bool advanced = false;
 	bool current_equal;
 	int node_id, ret;
 	int err = 0;
@@ -6685,7 +6751,12 @@ int drbd_uuid_detect_finished_resyncs(struct drbd_peer_device *peer_device)
 		else if (ret)
 			write_bm = true;
 	}
+	if (!err && !current_equal)
+		advanced = advance_bitmap_uuid(peer_device);
 	spin_unlock_irq(&device->ldev->md.uuid_lock);
+
+	if (advanced && !write_bm && !filled)
+		drbd_propagate_uuids(device, ~NODE_MASK(peer_device->node_id));
 
 	if (write_bm || filled) {
 		u64 to_nodes = filled ? -1 : ~NODE_MASK(peer_device->node_id);
