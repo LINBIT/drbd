@@ -7,8 +7,9 @@ variables:
   WARNINGS_BUILD_IMAGE: lbbuild-dists.at.linbit.com/dc-ubuntu-resolute-amd64:7.0.0-43-generic
   BUILD_HELPERS_VERSION: f25470fd968061a3353c114c8b7a0ea7eb567b7e
   # linux-build from the linux-tests project: checkpatch.pl and kernel-doc of
-  # a Linux release on $PATH.
-  LINUX_BUILD_VERSION: 8ccb48bf8972d3b21cfa7cb70d28b305a22e2928
+  # a Linux release on $PATH; sparse and smatch, and that release prepared
+  # for external modules at $LINUX_KDIR.
+  LINUX_BUILD_VERSION: b8e137950486837c8c969feb5db6e63ab480621a
   # we have to change the way GitLab CI clones the repository.
   # by default, it is shallow, which gives us a wrong commit count when
   # we do `git rev-list --count origin/master` below.
@@ -206,6 +207,38 @@ check:checkpatch.pl:
     - git fetch --no-tags origin $CI_MERGE_REQUEST_TARGET_BRANCH_NAME
     - base=$(git merge-base remotes/origin/${CI_MERGE_REQUEST_TARGET_BRANCH_NAME} HEAD)
     - misc/checkpatch.sh commits "$base"
+
+# sparse and smatch as the kernel test robot runs them on kernel patches,
+# here on out-of-tree drbd built against $LINUX_KDIR. The tree already has
+# findings, so only those the merge request adds fail the job (see
+# misc/new-checker-findings.py).
+.check-checker:
+  stage: check
+  rules:
+    - if: $CI_MERGE_REQUEST_ID
+  image: $LINBIT_DOCKER_REGISTRY/linux-build:$LINUX_BUILD_VERSION
+  script:
+    - git config --global --add safe.directory "$CI_PROJECT_DIR"
+    - git config --global --add safe.directory "$CI_PROJECT_DIR/drbd/drbd-headers"
+    - git fetch --no-tags origin $CI_MERGE_REQUEST_TARGET_BRANCH_NAME
+    - base=$(git merge-base remotes/origin/${CI_MERGE_REQUEST_TARGET_BRANCH_NAME} HEAD)
+    - mkdir -p checker
+    - misc/new-checker-findings.py --out checker $CHECKER "$base"
+  artifacts:
+    when: always
+    paths:
+      - checker/
+    expire_in: 1 week
+
+check:sparse:
+  extends: [ .check-checker ]
+  variables:
+    CHECKER: sparse
+
+check:smatch:
+  extends: [ .check-checker ]
+  variables:
+    CHECKER: smatch
 
 build:for-tests:
   stage: build
