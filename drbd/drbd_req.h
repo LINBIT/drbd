@@ -347,6 +347,8 @@ void tl_walk(struct drbd_connection *connection,
 void __tl_walk(struct drbd_resource * const resource,
 	       struct drbd_connection * const connection,
 	       struct drbd_request **from_req, const enum drbd_req_event what);
+struct drbd_peer_device *
+tl_peer_device(struct drbd_connection *connection, struct drbd_request *req);
 void drbd_destroy_peer_ack_if_done(struct drbd_peer_ack *peer_ack);
 int w_queue_peer_ack(struct drbd_work *w, int cancel);
 void drbd_queue_peer_ack(struct drbd_resource *resource,

@@ -4123,12 +4123,16 @@ static int process_one_request(struct drbd_connection *connection)
 	struct bio_and_error m;
 	struct drbd_request *req = connection->todo.req;
 	struct drbd_device *device = req->device;
-	struct drbd_peer_device *peer_device =
-			conn_peer_device(connection, device->vnr);
-	unsigned s = req->net_rq_state[peer_device->node_id];
+	struct drbd_peer_device *peer_device;
+	unsigned int s;
 	bool do_send_unplug = req->local_rq_state & RQ_UNPLUG;
 	int err = 0;
 	enum drbd_req_event what;
+
+	rcu_read_lock();
+	peer_device = tl_peer_device(connection, req);
+	rcu_read_unlock();
+	s = req->net_rq_state[peer_device->node_id];
 
 	/* pre_send_jif[] is used in net_timeout_reached() */
 	req->pre_send_jif[peer_device->node_id] = jiffies;
@@ -4303,9 +4307,9 @@ int drbd_sender(struct drbd_thread *thi)
 		struct bio_and_error m;
 		struct drbd_request *req = connection->todo.req;
 		struct drbd_device *device = req->device;
-		peer_device = conn_peer_device(connection, device->vnr);
 
 		read_lock_irq(&connection->resource->state_rwlock);
+		peer_device = tl_peer_device(connection, req);
 		/* ldev_safe: requests hold their own ldev refs */
 		__req_mod(req, SEND_CANCELED, peer_device, &m);
 		read_unlock_irq(&connection->resource->state_rwlock);

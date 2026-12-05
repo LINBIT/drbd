@@ -321,9 +321,10 @@ static void dump_epoch(struct drbd_resource *resource, int node_id, int epoch)
 /* The peer device of @connection for the device of @req. A del-minor removes
  * the device from connection->peer_devices while its requests may still be in
  * the transfer log; its peer devices live as long as the device, which the
- * request holds a reference on. Caller holds rcu_read_lock().
+ * request holds a reference on. Caller holds rcu_read_lock() or the
+ * resource's state_rwlock.
  */
-static struct drbd_peer_device *
+struct drbd_peer_device *
 tl_peer_device(struct drbd_connection *connection, struct drbd_request *req)
 {
 	struct drbd_peer_device *peer_device;

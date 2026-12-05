@@ -3182,7 +3182,7 @@ void request_timer_fn(struct timer_list *t)
 			io_error = true;
 	}
 	for_each_connection(connection, resource) {
-		struct drbd_peer_device *peer_device = conn_peer_device(connection, device->vnr);
+		struct drbd_peer_device *peer_device;
 		struct net_conf *nc;
 		struct drbd_request *req;
 		unsigned long effective_net_timeout = 0;
@@ -3246,6 +3246,7 @@ void request_timer_fn(struct timer_list *t)
 		if (req == NULL || req->device != device)
 			continue;
 
+		peer_device = tl_peer_device(connection, req);
 		if (net_timeout_reached(req, peer_device, now, effective_net_timeout, ko_count, timeout)) {
 			dynamic_drbd_dbg(peer_device, "Request at %llus+%u timed out\n",
 					(unsigned long long) req->i.sector,
