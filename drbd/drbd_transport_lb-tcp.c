@@ -58,8 +58,8 @@ MODULE_PARM_DESC(keepintvl, "see tcp(7) tcp_keepalive_intvl; set TCP_KEEPINTVL f
 struct dtl_flow;
 
 struct dtl_header {
-	u32 sequence;
-	u32 bytes;
+	__be32 sequence;
+	__be32 bytes;
 } __packed;
 
 struct buffer {
