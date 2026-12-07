@@ -218,7 +218,7 @@ struct dtr_path {
 
 	struct dtr_connect_state cs;
 
-	struct dtr_cm *cm; /* RCU'd and kref in cm */
+	struct dtr_cm __rcu *cm; /* RCU'd and kref in cm */
 
 	struct dtr_flow flow[2];
 	spinlock_t send_flow_control_lock;
@@ -522,7 +522,7 @@ static void dtr_free(struct drbd_transport *transport, enum drbd_tr_free_op free
 		struct dtr_path *path = container_of(drbd_path, struct dtr_path, path);
 		struct dtr_cm *cm;
 
-		cm = xchg(&path->cm, NULL); // RCU xchg
+		cm = unrcu_pointer(xchg(&path->cm, NULL));
 		if (cm) {
 			__dtr_modify_qp_to_err(cm);
 			kref_put(&cm->kref, dtr_destroy_cm);
@@ -839,7 +839,7 @@ static int dtr_path_prepare(struct dtr_path *path, struct dtr_cm *cm, bool activ
 	struct dtr_cm *cm2;
 	int i, err;
 
-	cm2 = cmpxchg(&path->cm, NULL, cm); // RCU xchg
+	cm2 = unrcu_pointer(cmpxchg(&path->cm, NULL, RCU_INITIALIZER(cm)));
 	if (cm2) {
 		/*
 		 * The caller needs to hold a ref on cm. dtr_path_prepare()
@@ -901,7 +901,7 @@ static void dtr_path_established_work_fn(struct work_struct *work)
 	struct dtr_connect_state *cs = &path->cs;
 	int i, p, err;
 
-	err = cm != path->cm;
+	err = cm != rcu_access_pointer(path->cm);
 	if (err)
 		goto out_put;
 
@@ -913,7 +913,7 @@ static void dtr_path_established_work_fn(struct work_struct *work)
 	}
 
 	kref_get(&cm->kref); /* connected -> expect a disconnect in the future */
-	path->cm->state = DSM_CONNECTED;
+	cm->state = DSM_CONNECTED;
 
 	for (i = DATA_STREAM; i <= CONTROL_STREAM ; i++)
 		__dtr_refill_rx_desc(path, i);
@@ -926,7 +926,7 @@ static void dtr_path_established_work_fn(struct work_struct *work)
 	schedule_timeout(HZ / 4);
 	if (!dtr_path_ok(path)) {
 		if (path->cs.active)
-			dtr_cma_retry_connect(path, path->cm);
+			dtr_cma_retry_connect(path, cm);
 		p = atomic_xchg(&cs->passive_state, PCS_INACTIVE);
 		mutex_unlock(&cs->mutex);
 		if (p == PCS_CONNECTING)
@@ -1144,7 +1144,7 @@ static void dtr_remove_cm_from_path(struct dtr_path *path, struct dtr_cm *failed
 	if (!failed_cm)
 		return;
 
-	cm = cmpxchg(&path->cm, failed_cm, NULL); // RCU &path->cm
+	cm = unrcu_pointer(cmpxchg(&path->cm, RCU_INITIALIZER(failed_cm), NULL));
 	if (cm == failed_cm) {
 		__dtr_modify_qp_to_err(cm);
 		kref_put(&cm->kref, dtr_destroy_cm);
@@ -1227,7 +1227,7 @@ static void dtr_cma_disconnect_work_fn(struct work_struct *work)
 	bool destroyed;
 	int err;
 
-	err = cm != path->cm;
+	err = cm != rcu_access_pointer(path->cm);
 	kref_put(&cm->kref, dtr_destroy_cm);
 	if (err)
 		return;
@@ -2916,7 +2916,7 @@ static void dtr_disconnect_path(struct dtr_path *path)
 	__dtr_disconnect_path(path);
 	cancel_work_sync(&path->refill_rx_descs_work);
 
-	cm = xchg(&path->cm, NULL); // RCU xchg
+	cm = unrcu_pointer(xchg(&path->cm, NULL));
 	if (cm) {
 		__dtr_modify_qp_to_err(cm);
 		kref_put(&cm->kref, dtr_destroy_cm);
@@ -3168,7 +3168,7 @@ static long dtr_get_rcvtimeo(struct drbd_transport *transport, enum drbd_stream 
 static bool dtr_path_ok(struct dtr_path *path)
 {
 	bool r = false;
-	struct dtr_cm *cm = path->cm;
+	struct dtr_cm *cm;
 
 	rcu_read_lock();
 	cm = rcu_dereference(path->cm);

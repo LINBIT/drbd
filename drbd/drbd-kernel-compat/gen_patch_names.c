@@ -575,6 +575,9 @@ int main(int argc, char **argv)
 	      COMPAT_HAVE_KVFREE_RCU, "present");
 #endif
 
+	patch(1, "unrcu_pointer", true, false,
+	      COMPAT_HAVE_UNRCU_POINTER, "present");
+
 	patch(1, "list_next_entry", true, false,
 	      COMPAT_HAVE_LIST_NEXT_ENTRY, "present");
 
