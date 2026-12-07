@@ -999,11 +999,14 @@ static bool after_primary_lost_events_settled(struct drbd_resource *resource)
 static long drbd_max_ping_timeout(struct drbd_resource *resource)
 {
 	struct drbd_connection *connection;
+	struct net_conf *nc;
 	long ping_timeout = 0;
 
 	rcu_read_lock();
-	for_each_connection_rcu(connection, resource)
-		ping_timeout = max(ping_timeout, (long) connection->transport.net_conf->ping_timeo);
+	for_each_connection_rcu(connection, resource) {
+		nc = rcu_dereference(connection->transport.net_conf);
+		ping_timeout = max_t(long, ping_timeout, nc->ping_timeo);
+	}
 	rcu_read_unlock();
 
 	return ping_timeout;
@@ -2717,7 +2720,8 @@ static int drbd_adm_disk_opts(struct sk_buff *skb, struct genl_info *info)
 	}
 
 	mutex_lock(&resource->conf_update);
-	old_disk_conf = device->ldev->disk_conf;
+	old_disk_conf = rcu_dereference_protected(device->ldev->disk_conf,
+						  lockdep_is_held(&resource->conf_update));
 	*new_disk_conf = *old_disk_conf;
 	if (should_set_defaults(info))
 		set_disk_conf_defaults(new_disk_conf);
@@ -3048,7 +3052,7 @@ void drbd_backing_dev_free(struct drbd_device *device, struct drbd_backing_dev *
 			  ldev->md_bdev != ldev->backing_bdev);
 	close_backing_dev(device, ldev->backing_bdev_file, true);
 
-	kfree(ldev->disk_conf);
+	kfree(rcu_dereference_protected(ldev->disk_conf, 1));
 	kfree(ldev);
 }
 
@@ -3548,7 +3552,8 @@ static int drbd_md_read(struct drbd_config_context *adm_ctx, struct drbd_backing
 
 	/* First, figure out where our meta data superblock is located,
 	 * and read it. */
-	bdev->md.meta_dev_idx = bdev->disk_conf->meta_dev_idx;
+	/* @bdev is not published yet. */
+	bdev->md.meta_dev_idx = rcu_dereference_protected(bdev->disk_conf, 1)->meta_dev_idx;
 	bdev->md.md_offset = drbd_md_ss(bdev);
 	/* Even for (flexible or indexed) external meta data,
 	 * initially restrict us to the 4k superblock for now.
@@ -3628,7 +3633,7 @@ static int drbd_adm_attach(struct sk_buff *skb, struct genl_info *info)
 	sector_t min_md_device_sectors;
 	struct drbd_backing_dev *nbc; /* new_backing_conf */
 	sector_t backing_disk_max_sectors;
-	struct disk_conf *new_disk_conf = NULL;
+	struct disk_conf *new_disk_conf = NULL, *disk_conf;
 	enum drbd_state_rv rv;
 	struct drbd_peer_device *peer_device;
 	unsigned int slots_needed = 0;
@@ -3658,7 +3663,7 @@ static int drbd_adm_attach(struct sk_buff *skb, struct genl_info *info)
 		retcode = ERR_NOMEM;
 		goto fail;
 	}
-	nbc->disk_conf = new_disk_conf;
+	RCU_INIT_POINTER(nbc->disk_conf, new_disk_conf);
 
 	set_disk_conf_defaults(new_disk_conf);
 	err = disk_conf_from_attrs(new_disk_conf, info);
@@ -3921,8 +3926,14 @@ static int drbd_adm_attach(struct sk_buff *skb, struct genl_info *info)
 	mutex_unlock(&resource->conf_update);
 	have_conf_update = false;
 
+	/* Replacing disk_conf takes adm_mutex or get_ldev(), which fails while
+	 * the disk is attaching.
+	 */
+	disk_conf = rcu_dereference_protected(device->ldev->disk_conf,
+					      lockdep_is_held(&resource->adm_mutex));
+
 	lock_all_resources();
-	retcode = drbd_resync_after_valid(device, device->ldev->disk_conf->resync_after);
+	retcode = drbd_resync_after_valid(device, disk_conf->resync_after);
 	if (retcode != NO_ERROR) {
 		unlock_all_resources();
 		goto force_diskless_dec;
@@ -3930,7 +3941,7 @@ static int drbd_adm_attach(struct sk_buff *skb, struct genl_info *info)
 
 	/* Reset the "barriers don't work" bits here, then force meta data to
 	 * be written, to ensure we determine if barriers are supported. */
-	if (device->ldev->disk_conf->md_flushes)
+	if (disk_conf->md_flushes)
 		clear_bit(MD_NO_FUA, &device->flags);
 	else
 		set_bit(MD_NO_FUA, &device->flags);
@@ -3941,10 +3952,10 @@ static int drbd_adm_attach(struct sk_buff *skb, struct genl_info *info)
 
 	/* Prevent shrinking of consistent devices ! */
 	{
-	unsigned long long nsz = drbd_new_dev_size(device, 0, device->ldev->disk_conf->disk_size, 0);
+	unsigned long long nsz = drbd_new_dev_size(device, 0, disk_conf->disk_size, 0);
 	unsigned long long eff = device->ldev->md.effective_size;
 	if (drbd_md_test_flag(device->ldev, MDF_CONSISTENT) && nsz < eff) {
-		if (nsz == device->ldev->disk_conf->disk_size) {
+		if (nsz == disk_conf->disk_size) {
 			drbd_warn(device, "truncating a consistent device during attach (%llu < %llu)\n", nsz, eff);
 		} else {
 			drbd_warn(device, "refusing to truncate a consistent device (%llu < %llu)\n", nsz, eff);
@@ -4563,7 +4574,9 @@ static int drbd_adm_net_opts(struct sk_buff *skb, struct genl_info *info)
 	mutex_lock(&connection->resource->conf_update);
 	mutex_lock(&connection->mutex[DATA_STREAM]);
 	transport = &connection->transport;
-	old_net_conf = transport->net_conf;
+	old_net_conf =
+		rcu_dereference_protected(transport->net_conf,
+					  lockdep_is_held(&connection->resource->conf_update));
 
 	if (!old_net_conf) {
 		drbd_msg_put_info(adm_ctx.reply_skb, "net conf missing, try connect");
@@ -4726,7 +4739,9 @@ static int drbd_adm_peer_device_opts(struct sk_buff *skb, struct genl_info *info
 	if (!new_peer_device_conf)
 		goto fail;
 
-	old_peer_device_conf = peer_device->conf;
+	old_peer_device_conf =
+		rcu_dereference_protected(peer_device->conf,
+					  lockdep_is_held(&adm_ctx.resource->conf_update));
 	*new_peer_device_conf = *old_peer_device_conf;
 	if (should_set_defaults(info))
 		set_peer_device_conf_defaults(new_peer_device_conf);
@@ -4835,7 +4850,7 @@ int drbd_create_peer_device_default_config(struct drbd_peer_device *peer_device)
 	if (err)
 		return err;
 
-	peer_device->conf = conf;
+	RCU_INIT_POINTER(peer_device->conf, conf);
 
 	return 0;
 }
@@ -4940,6 +4955,7 @@ static enum drbd_ret_code drbd_check_conn_name(struct drbd_resource *resource, c
 {
 	struct drbd_connection *connection;
 	enum drbd_ret_code retcode;
+	struct net_conf *nc;
 	const char *tmp_name;
 
 	retcode = drbd_check_name_str(new_name, drbd_strict_names);
@@ -4948,9 +4964,10 @@ static enum drbd_ret_code drbd_check_conn_name(struct drbd_resource *resource, c
 	rcu_read_lock();
 	for_each_connection_rcu(connection, resource) {
 		/* is this even possible? */
-		if (!connection->transport.net_conf)
+		nc = rcu_dereference(connection->transport.net_conf);
+		if (!nc)
 			continue;
-		tmp_name = connection->transport.net_conf->name;
+		tmp_name = nc->name;
 		if (!tmp_name)
 			continue;
 		if (strcmp(tmp_name, new_name))
@@ -5117,7 +5134,8 @@ static int adm_new_connection(struct drbd_config_context *adm_ctx, struct genl_i
 	write_unlock_irq(&adm_ctx->resource->state_rwlock);
 
 	transport = &connection->transport;
-	old_net_conf = transport->net_conf;
+	old_net_conf = rcu_dereference_protected(transport->net_conf,
+						 lockdep_is_held(&adm_ctx->resource->conf_update));
 	if (old_net_conf) {
 		retcode = ERR_NET_CONFIGURED;
 		goto unlock_fail_free_connection;
@@ -6064,7 +6082,9 @@ static int drbd_adm_resize(struct sk_buff *skb, struct genl_info *info)
 
 	if (new_disk_conf) {
 		mutex_lock(&device->resource->conf_update);
-		old_disk_conf = device->ldev->disk_conf;
+		old_disk_conf =
+			rcu_dereference_protected(device->ldev->disk_conf,
+						  lockdep_is_held(&device->resource->conf_update));
 		*new_disk_conf = *old_disk_conf;
 		new_disk_conf->disk_size = (sector_t)rs.resize_size;
 		rcu_assign_pointer(device->ldev->disk_conf, new_disk_conf);
@@ -6632,10 +6652,13 @@ static int nla_put_drbd_cfg_context(struct sk_buff *skb,
 	if (resource)
 		nla_put_string(skb, T_ctx_resource_name, resource->name);
 	if (connection) {
+		struct net_conf *nc;
+
 		nla_put_u32(skb, T_ctx_peer_node_id, connection->peer_node_id);
 		rcu_read_lock();
-		if (connection->transport.net_conf)
-			nla_put_string(skb, T_ctx_conn_name, connection->transport.net_conf->name);
+		nc = rcu_dereference(connection->transport.net_conf);
+		if (nc)
+			nla_put_string(skb, T_ctx_conn_name, nc->name);
 		rcu_read_unlock();
 	}
 	if (path) {
@@ -7649,7 +7672,8 @@ int param_set_drbd_strict_names(const char *val, const struct kernel_param *kp)
 		rcu_read_lock();
 		for_each_resource_rcu(resource, &drbd_resources) {
 			for_each_connection_rcu(connection, resource) {
-				char *name = connection->transport.net_conf->name;
+				char *name = rcu_dereference(connection->transport.net_conf)->name;
+
 				if (drbd_check_name_str(name, true) == NO_ERROR)
 					continue;
 				drbd_info(connection, "non-strict name still in use\n");

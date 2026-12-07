@@ -3491,8 +3491,9 @@ static void free_peer_device(struct drbd_peer_device *peer_device)
 	if (test_and_clear_bit(HOLDING_UUID_READ_LOCK, peer_device->flags))
 		up_read_non_owner(&peer_device->device->uuid_sem);
 
-	kfree(peer_device->rs_plan_s);
-	kfree(peer_device->conf);
+	/* No reader can see the peer device any more. */
+	kfree(rcu_dereference_protected(peer_device->rs_plan_s, 1));
+	kfree(rcu_dereference_protected(peer_device->conf, 1));
 	kfree(peer_device);
 }
 
@@ -4247,7 +4248,7 @@ void drbd_destroy_connection(struct kref *kref)
 	}
 	idr_destroy(&connection->peer_devices);
 
-	kfree(connection->transport.net_conf);
+	kfree(rcu_dereference_protected(connection->transport.net_conf, 1));
 	kref_debug_destroy(&connection->kref_debug);
 	kfree(connection);
 	kref_debug_put(&resource->kref_debug, 3);

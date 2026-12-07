@@ -7718,7 +7718,9 @@ static int receive_protocol(struct drbd_connection *connection, struct packet_in
 	}
 
 	mutex_lock(&connection->mutex[DATA_STREAM]);
-	old_net_conf = connection->transport.net_conf;
+	old_net_conf =
+		rcu_dereference_protected(connection->transport.net_conf,
+					  lockdep_is_held(&connection->resource->conf_update));
 	*new_net_conf = *old_net_conf;
 
 	new_net_conf->wire_protocol = p_proto;
@@ -7855,7 +7857,8 @@ static int receive_SyncParam(struct drbd_connection *connection, struct packet_i
 		drbd_err(connection, "Interrupted while waiting for conf_update\n");
 		return err;
 	}
-	old_net_conf = connection->transport.net_conf;
+	old_net_conf = rcu_dereference_protected(connection->transport.net_conf,
+						 lockdep_is_held(&resource->conf_update));
 
 	if (apv >= 88) {
 		if (apv == 88) {
@@ -8238,6 +8241,7 @@ static int receive_sizes(struct drbd_connection *connection, struct packet_info 
 		}
 
 		if (my_usize != p_usize) {
+			struct drbd_resource *resource = connection->resource;
 			struct disk_conf *old_disk_conf, *new_disk_conf;
 
 			new_disk_conf = kzalloc_obj(struct disk_conf);
@@ -8246,7 +8250,9 @@ static int receive_sizes(struct drbd_connection *connection, struct packet_info 
 				goto out;
 			}
 
-			old_disk_conf = device->ldev->disk_conf;
+			old_disk_conf =
+				rcu_dereference_protected(device->ldev->disk_conf,
+							  lockdep_is_held(&resource->conf_update));
 			*new_disk_conf = *old_disk_conf;
 			new_disk_conf->disk_size = p_usize;
 
