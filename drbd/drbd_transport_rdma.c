@@ -93,9 +93,9 @@ int allocation_size;
 #define DTR_MAGIC ((u32)0x5257494E)
 
 struct dtr_flow_control {
-	uint32_t magic;
-	uint32_t new_rx_descs[2];
-	uint32_t send_from_stream;
+	__be32 magic;
+	__be32 new_rx_descs[2];
+	__be32 send_from_stream;
 } __packed;
 
 /* These numbers are sent within the immediate data value to identify
