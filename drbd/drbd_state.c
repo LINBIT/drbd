@@ -3305,7 +3305,7 @@ static void update_members(struct drbd_resource *resource)
 	/* In case I am 2PC target of a connect or non-graceful disconnect */
 	for_each_connection(connection, resource) {
 		enum drbd_conn_state *cstate = connection->cstate;
-		const int peer_node_mask = NODE_MASK(connection->peer_node_id);
+		const u64 peer_node_mask = NODE_MASK(connection->peer_node_id);
 
 		/* add a fresh connection to the members */
 		if (cstate[OLD] < C_CONNECTED && cstate[NEW] == C_CONNECTED)
