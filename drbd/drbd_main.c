@@ -6256,8 +6256,8 @@ u64 drbd_uuid_resync_finished(struct drbd_peer_device *peer_device)
 	u64 newer;
 
 	spin_lock_irqsave(&device->ldev->md.uuid_lock, flags);
-	// Inherit history from the sync source
-	for (i = 0; i < ARRAY_SIZE(peer_device->history_uuids); i++)
+	/* Inherit the history of the sync source; push oldest first to keep its order */
+	for (i = ARRAY_SIZE(peer_device->history_uuids) - 1; i >= 0; i--)
 		_drbd_uuid_push_history(device, peer_device->history_uuids[i] & ~UUID_PRIMARY);
 
 	// Inherit history in bitmap UUIDs from the sync source
