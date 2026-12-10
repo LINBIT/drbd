@@ -8704,7 +8704,8 @@ static int drbd_adm_forget_peer(struct sk_buff *skb, struct genl_info *info)
 		goto out;
 	}
 
-	if (peer_node_id < 0 || peer_node_id >= DRBD_NODE_ID_MAX) {
+	if (peer_node_id < 0 || peer_node_id >= DRBD_NODE_ID_MAX ||
+	    peer_node_id == resource->res_opts.node_id) {
 		retcode = ERR_INVALID_PEER_NODE_ID;
 		goto out;
 	}
