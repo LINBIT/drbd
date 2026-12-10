@@ -7044,11 +7044,14 @@ int drbd_adm_cbt_start(struct drbd_adm_ctx *adm_ctx)
 		WRITE_ONCE(md->cbt.flags, md->cbt.flags | CBT_BOOKMARK_INVALID);
 		drbd_warn(device, "changed block tracking: the backing device was written to during cbt-start\n");
 	}
-	err = drbd_bm_write(device, NULL);
-	drbd_bm_unlock(device);
+	/* Bookmark first: until the cleared slot is on disk, it keeps older bits,
+	 * a superset of the writes since the bookmark.
+	 */
 	drbd_md_mark_dirty(device);
+	err = drbd_md_sync_if_dirty(device);
 	if (!err)
-		err = drbd_md_sync_if_dirty(device);
+		err = drbd_bm_write(device, NULL);
+	drbd_bm_unlock(device);
 	retcode = err ? ERR_IO_MD_DISK : NO_ERROR;
 	if (!err)
 		drbd_info(device, "changed block tracking started at bookmark %016llX (bitmap slot %d)\n",
