@@ -3166,6 +3166,8 @@ static int check_activity_log_stripe_size(struct drbd_device *device, struct drb
 	if (al_size_4k < (32768 >> 9)/8)
 		goto err;
 
+	md->al_stripes = al_stripes;
+	md->al_stripe_size_4k = al_stripe_size_4k;
 	md->al_size_4k = al_size_4k;
 
 	return 0;
