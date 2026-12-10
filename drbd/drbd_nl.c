@@ -2940,7 +2940,8 @@ static int clear_peer_slot(struct drbd_device *device, int peer_node_id, u32 md_
 		return -ENODEV;
 
 	peer_md = &device->ldev->md.peers[peer_node_id];
-	free_bitmap_slot = test_bit(__MDF_HAVE_BITMAP, &peer_md->flags);
+	/* Not MDF_HAVE_BITMAP: a peer with "bitmap no" keeps its slot on disk. */
+	free_bitmap_slot = peer_md->bitmap_index != -1;
 	if (free_bitmap_slot) {
 		drbd_suspend_io(device, WRITE_ONLY);
 
