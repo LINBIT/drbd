@@ -39,3 +39,10 @@ expression e;
 struct queue_limits lim;
 @@
 - lim.max_write_zeroes_sectors = ...;
+
+// Without REQ_OP_WRITE_ZEROES no device has native write-zeroes.
+@@
+expression b;
+@@
+- bdev_write_zeroes_sectors(b)
++ 0

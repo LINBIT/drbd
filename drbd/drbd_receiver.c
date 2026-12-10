@@ -1938,6 +1938,25 @@ void drbd_bump_write_ordering(struct drbd_resource *resource, struct drbd_backin
 }
 
 /*
+ * Without native write-zeroes, a zero-out writes zero pages and allocates thin LVs.
+ * Discard instead only with the thin opt-in: discard-zeroes-if-aligned is on by default.
+ */
+static bool zero_out_by_discard(struct drbd_device *device)
+{
+	u32 rs_discard_granularity;
+
+	if (bdev_write_zeroes_sectors(device->ldev->backing_bdev) ||
+	    !can_do_reliable_discards(device))
+		return false;
+
+	rcu_read_lock();
+	rs_discard_granularity =
+		rcu_dereference(device->ldev->disk_conf)->rs_discard_granularity;
+	rcu_read_unlock();
+	return rs_discard_granularity != 0;
+}
+
+/*
  * We *may* ignore the discard-zeroes-data setting, if so configured.
  *
  * Assumption is that this "discard_zeroes_data=0" is only because the backend
@@ -1956,7 +1975,7 @@ void drbd_bump_write_ordering(struct drbd_resource *resource, struct drbd_backin
  * At least for LVM/DM thin, with skip_block_zeroing=false,
  * the result is effectively "discard_zeroes_data=1".
  */
-/* flags: EE_TRIM|EE_ZEROOUT */
+/* flags: EE_TRIM discards, EE_ZEROOUT zeroes, both: zeroes, may unmap */
 int drbd_issue_discard_or_zero_out(struct drbd_device *device, sector_t start, unsigned int nr_sectors, int flags)
 {
 	struct block_device *bdev = device->ldev->backing_bdev;
@@ -1966,7 +1985,9 @@ int drbd_issue_discard_or_zero_out(struct drbd_device *device, sector_t start, u
 	int alignment;
 	int err = 0;
 
-	if ((flags & EE_ZEROOUT) || !(flags & EE_TRIM))
+	if (!(flags & EE_TRIM))
+		goto zero_out;
+	if ((flags & EE_ZEROOUT) && !zero_out_by_discard(device))
 		goto zero_out;
 
 	/* Zero-sector (unknown) and one-sector granularities are the same.  */
