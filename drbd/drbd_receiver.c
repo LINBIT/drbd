@@ -5492,7 +5492,12 @@ static int receive_common_data_request(struct drbd_connection *connection, struc
 		}
 	}
 
-	min_d_state = pi->cmd == P_DATA_REQUEST ? D_UP_TO_DATE : D_OUTDATED;
+	if (pi->cmd == P_DATA_REQUEST)
+		min_d_state = D_UP_TO_DATE;
+	else if (pi->cmd == P_OV_REQUEST || pi->cmd == P_OV_DAGTAG_REQ)
+		min_d_state = D_INCONSISTENT;
+	else
+		min_d_state = D_OUTDATED;
 	if (!get_ldev_if_state(device, min_d_state)) {
 		switch (pi->cmd) {
 		case P_DATA_REQUEST:
@@ -5784,7 +5789,7 @@ static int receive_common_ov_reply(struct drbd_connection *connection, struct pa
 
 	dec_rs_pending(peer_device);
 
-	if (!get_ldev_if_state(device, D_OUTDATED)) {
+	if (!get_ldev(device)) {
 		drbd_peer_resync_read_cancel(peer_req);
 		drbd_remove_peer_req_interval(peer_req);
 		drbd_free_peer_req(peer_req);
