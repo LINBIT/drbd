@@ -15157,7 +15157,7 @@ static int decode_meta_cmd(struct drbd_connection *connection, const u8 *pos, st
 		return -EINVAL;
 	}
 
-	if (pi->cmd >= ARRAY_SIZE(ack_receiver_tbl)) {
+	if (pi->cmd >= ARRAY_SIZE(ack_receiver_tbl) || !ack_receiver_tbl[pi->cmd].fn) {
 		drbd_err(connection, "Unexpected meta packet %s (0x%04x)\n",
 			 drbd_packet_name(pi->cmd), pi->cmd);
 		return -ENOENT;
