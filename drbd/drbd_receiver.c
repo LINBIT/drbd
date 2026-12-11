@@ -345,6 +345,17 @@ fail:
 	return NULL;
 }
 
+static unsigned int max_buffers(struct drbd_connection *connection)
+{
+	unsigned int mxb;
+
+	rcu_read_lock();
+	mxb = rcu_dereference(connection->transport.net_conf)->max_buffers;
+	rcu_read_unlock();
+
+	return mxb;
+}
+
 static void rs_sectors_came_in(struct drbd_peer_device *peer_device, int size)
 {
 	int rs_sect_in = atomic_add_return(size >> 9, &peer_device->rs_sect_in);
@@ -366,7 +377,8 @@ static void rs_sectors_came_in(struct drbd_peer_device *peer_device, int size)
  * Possibly retry until DRBD frees sufficient pages somewhere else.
  *
  * If this allocation would exceed the max_buffers setting, we throttle
- * allocation (schedule_timeout) to give the system some room to breathe.
+ * allocation: wait until pages are freed, for at most 100 ms, to give the
+ * system some room to breathe.
  *
  * We do not use max-buffers as hard limit, because it could lead to
  * congestion and further to a distributed deadlock during online-verify or
@@ -381,15 +393,11 @@ struct page *drbd_alloc_pages(struct drbd_transport *transport, unsigned int num
 	struct drbd_connection *connection =
 		container_of(transport, struct drbd_connection, transport);
 	struct drbd_resource *resource = connection->resource;
+	unsigned int mxb = max_buffers(connection);
 	struct page *page;
-	unsigned int mxb;
 
-	rcu_read_lock();
-	mxb = rcu_dereference(transport->net_conf)->max_buffers;
-	rcu_read_unlock();
-
-	if (atomic_read(&connection->pp_in_use) >= mxb)
-		schedule_timeout_interruptible(HZ / 10);
+	wait_event_interruptible_timeout(connection->pp_wait,
+			atomic_read(&connection->pp_in_use) < mxb, HZ / 10);
 	page = __drbd_alloc_pages(resource, number, gfp_mask);
 
 	if (page)
@@ -421,6 +429,8 @@ void drbd_free_pages(struct drbd_transport *transport, struct page *page)
 	i = atomic_sub_return(i, &connection->pp_in_use);
 	if (i < 0)
 		drbd_warn(connection, "ASSERTION FAILED: pp_in_use: %d < 0\n", i);
+	if (wq_has_sleeper(&connection->pp_wait) && i < max_buffers(connection))
+		wake_up(&connection->pp_wait);
 }
 
 /* normal: payload_size == request size (bi_size)
