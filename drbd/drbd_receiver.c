@@ -14065,7 +14065,7 @@ static int got_BlockAck(struct drbd_connection *connection, struct packet_info *
 		what = RECV_ACKED_BY_PEER;
 		break;
 	default:
-		BUG();
+		return -EPROTO;
 	}
 
 	return validate_req_change_req_state(peer_device, p->block_id, sector,
@@ -14084,7 +14084,8 @@ static int got_RSWriteAck(struct drbd_connection *connection, struct packet_info
 	struct drbd_peer_request *peer_req;
 
 	/* P_RS_WRITE_ACK used to be used instead of P_WRITE_ACK_IN_SYNC. */
-	if (connection->agreed_pro_version < 122 && p->block_id != ID_SYNCER)
+	if (pi->cmd == P_RS_WRITE_ACK &&
+	    connection->agreed_pro_version < 122 && p->block_id != ID_SYNCER)
 		return got_BlockAck(connection, pi);
 
 	peer_device = conn_peer_device(connection, pi->vnr);
