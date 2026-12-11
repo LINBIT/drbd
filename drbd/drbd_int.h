@@ -1092,6 +1092,7 @@ enum connection_flag {
 			     */
 	PING_TIMEOUT_ACTIVE,
 	CONN_PRE_110,		/* agreed on a protocol below 110: the only connection */
+	HANDSHAKE_DONE,		/* Features agreed, and the peer authenticated if configured. */
 };
 
 /* flag bits per resource */
