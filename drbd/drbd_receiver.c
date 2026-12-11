@@ -15189,6 +15189,13 @@ int drbd_flush_ack_wf(struct drbd_work *w, int unused)
 		connection->flush_ack_sequence[primary_node_id] = 0;
 		spin_unlock_irq(&connection->flush_ack_lock);
 
+		/* Not ahead of the feature packet on a connection that is
+		 * still Connecting.
+		 */
+		if (connection->cstate[NOW] < C_CONNECTING ||
+		    !test_bit(HANDSHAKE_DONE, &connection->flags))
+			continue;
+
 		if (flush_sequence) /* Active flushes use non-zero sequence numbers */
 			drbd_send_flush_requests_ack(connection, flush_sequence, primary_node_id);
 	}
