@@ -4324,10 +4324,16 @@ struct drbd_connection *drbd_create_connection(struct drbd_resource *resource,
 	INIT_LIST_HEAD(&connection->transport.paths);
 	connection->transport.log_prefix = resource->name;
 	if (tc->ops.init(&connection->transport))
-		goto fail;
+		goto fail_put_resource;
 
 	return connection;
 
+fail_put_resource:
+	kref_debug_put(&resource->kref_debug, 3);
+	kref_put(&resource->kref, drbd_destroy_resource);
+	/* kref debugging wants an extra put, see has_refs() */
+	kref_debug_put(&connection->kref_debug, 10);
+	kref_debug_destroy(&connection->kref_debug);
 fail:
 	drbd_put_send_buffers(connection);
 	kfree(connection->current_epoch);
