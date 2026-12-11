@@ -9752,6 +9752,21 @@ static bool is_prepare(enum drbd_packet cmd)
 	return cmd == P_TWOPC_PREP_RSZ || cmd == P_TWOPC_PREPARE;
 }
 
+/* The peers have committed a size this node can not hold.  A commit can not
+ * be refused, so leave them: the size handshake of the next connect notices
+ * the disagreement.
+ */
+static void drop_connections_after_refused_size(struct drbd_resource *resource)
+{
+	struct drbd_connection *connection;
+	u64 im;
+
+	for_each_connection_ref(connection, im, resource) {
+		if (connection->cstate[NOW] == C_CONNECTED)
+			change_cstate(connection, C_PROTOCOL_ERROR, CS_HARD);
+	}
+}
+
 
 enum determine_dev_size
 drbd_commit_size_change(struct drbd_device *device, struct resize_parms *rs, u64 nodes_to_reach)
@@ -9903,6 +9918,7 @@ static void process_twopc(struct drbd_connection *connection,
 	enum chg_state_flags flags = CS_VERBOSE | CS_LOCAL_ONLY;
 	enum drbd_state_rv rv = SS_SUCCESS;
 	struct twopc_request request;
+	enum determine_dev_size dd = DS_UNCHANGED;
 	bool waiting_allowed = true;
 	enum csc_rv csc_rv;
 
@@ -10285,11 +10301,14 @@ retry:
 
 			device = (peer_device ?: conn_peer_device(connection, pi->vnr))->device;
 
-			drbd_commit_size_change(device, NULL, request.nodes_to_reach);
+			dd = drbd_commit_size_change(device, NULL, request.nodes_to_reach);
 			rv = SS_SUCCESS;
 		}
 
 		clear_remote_state_change(resource);
+
+		if (dd == DS_ERROR_SPACE_MD)
+			drop_connections_after_refused_size(resource);
 
 		if (peer_device && rv >= SS_SUCCESS && !(flags & CS_ABORT))
 			drbd_md_sync_if_dirty(peer_device->device);

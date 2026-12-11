@@ -1820,6 +1820,15 @@ drbd_determine_dev_size(struct drbd_device *device, sector_t peer_current_size,
 		 * whole cluster would refuse a size everyone agreed to.
 		 */
 		size = peer_current_size;
+		/* This node answered the prepare with its limit; a commit
+		 * beyond it would put the meta data inside the device.
+		 */
+		if (size > drbd_get_max_capacity(device, device->ldev, false)) {
+			drbd_err(device, "Committed size %llus exceeds the backing device\n",
+				 (unsigned long long)size);
+			rv = DS_ERROR_SPACE_MD;
+			goto err_out;
+		}
 	} else {
 		size = drbd_new_dev_size(device, 0, u_size, flags);
 	}
