@@ -13451,6 +13451,14 @@ int drbd_do_auth(struct drbd_connection *connection)
 #else
 #define CHALLENGE_LEN 64 /* must be multiple of 4 */
 
+/*
+ * The challenges this node waits for an answer to, on all connections of all
+ * resources.  A peer that hands one of them back as its own challenge asks
+ * this node to compute the answer it is about to verify.
+ */
+static LIST_HEAD(pending_challenges);
+static DEFINE_SPINLOCK(pending_challenges_lock);
+
 /* Return value:
 	1 - auth succeeded,
 	0 - failed, try again (network error),
@@ -13462,9 +13470,32 @@ struct auth_challenge {
 	__be32 i;
 } __attribute__((packed));
 
+struct pending_challenge {
+	struct list_head list;
+	struct auth_challenge challenge;
+};
+
+static bool is_pending_challenge(const char *d)
+{
+	struct pending_challenge *pending;
+	bool found = false;
+
+	spin_lock(&pending_challenges_lock);
+	list_for_each_entry(pending, &pending_challenges, list) {
+		if (!memcmp(pending->challenge.d, d, CHALLENGE_LEN)) {
+			found = true;
+			break;
+		}
+	}
+	spin_unlock(&pending_challenges_lock);
+
+	return found;
+}
+
 int drbd_do_auth(struct drbd_connection *connection)
 {
-	struct auth_challenge my_challenge, *peers_ch = NULL;
+	struct pending_challenge pending;
+	struct auth_challenge *my_challenge = &pending.challenge, *peers_ch = NULL;
 	void *response;
 	char *right_response = NULL;
 	unsigned int key_len;
@@ -13476,6 +13507,8 @@ int drbd_do_auth(struct drbd_connection *connection)
 	int err, rv, dig_size;
 	bool peer_is_drbd_9 = connection->agreed_pro_version >= 110;
 	void *packet_body;
+
+	INIT_LIST_HEAD(&pending.list);
 
 	rcu_read_lock();
 	nc = rcu_dereference(connection->transport.net_conf);
@@ -13499,14 +13532,17 @@ int drbd_do_auth(struct drbd_connection *connection)
 		goto fail;
 	}
 
-	get_random_bytes(my_challenge.d, sizeof(my_challenge.d));
+	get_random_bytes(my_challenge->d, sizeof(my_challenge->d));
+	spin_lock(&pending_challenges_lock);
+	list_add(&pending.list, &pending_challenges);
+	spin_unlock(&pending_challenges_lock);
 
-	packet_body = __conn_prepare_command(connection, sizeof(my_challenge.d), DATA_STREAM);
+	packet_body = __conn_prepare_command(connection, sizeof(my_challenge->d), DATA_STREAM);
 	if (!packet_body) {
 		rv = 0;
 		goto fail;
 	}
-	memcpy(packet_body, my_challenge.d, sizeof(my_challenge.d));
+	memcpy(packet_body, my_challenge->d, sizeof(my_challenge->d));
 
 	rv = !__send_command(connection, -1, P_AUTH_CHALLENGE, DATA_STREAM);
 	if (!rv)
@@ -13543,8 +13579,8 @@ int drbd_do_auth(struct drbd_connection *connection)
 		goto fail;
 	}
 
-	if (!memcmp(my_challenge.d, peers_ch->d, sizeof(my_challenge.d))) {
-		drbd_err(connection, "Peer presented the same challenge!\n");
+	if (is_pending_challenge(peers_ch->d)) {
+		drbd_err(connection, "Peer presented a challenge of this node!\n");
 		rv = -1;
 		goto fail;
 	}
@@ -13605,13 +13641,13 @@ int drbd_do_auth(struct drbd_connection *connection)
 		goto fail;
 	}
 
-	dig_size = sizeof(my_challenge.d);
+	dig_size = sizeof(my_challenge->d);
 	if (peer_is_drbd_9) {
-		my_challenge.i = cpu_to_be32(connection->peer_node_id);
-		dig_size += sizeof(my_challenge.i);
+		my_challenge->i = cpu_to_be32(connection->peer_node_id);
+		dig_size += sizeof(my_challenge->i);
 	}
 
-	rv = crypto_shash_digest(desc, my_challenge.d, dig_size, right_response);
+	rv = crypto_shash_digest(desc, my_challenge->d, dig_size, right_response);
 	if (rv) {
 		drbd_err(connection, "crypto_shash_digest() failed with %d\n", rv);
 		rv = -1;
@@ -13627,6 +13663,9 @@ int drbd_do_auth(struct drbd_connection *connection)
 		rv = -1;
 
  fail:
+	spin_lock(&pending_challenges_lock);
+	list_del(&pending.list);
+	spin_unlock(&pending_challenges_lock);
 	kfree(peers_ch);
 	kfree(right_response);
 	if (desc) {
