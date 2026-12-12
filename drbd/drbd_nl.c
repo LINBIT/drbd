@@ -6723,13 +6723,18 @@ static struct nlattr *find_cfg_context_attr(const struct nlmsghdr *nlh, int attr
 {
 	const unsigned hdrlen = GENL_HDRLEN + GENL_MAGIC_FAMILY_HDRSZ;
 	const int maxtype = ARRAY_SIZE(drbd_cfg_context_nl_policy) - 1;
+	struct nlattr *tb[ARRAY_SIZE(drbd_cfg_context_nl_policy)];
 	struct nlattr *nla;
+	int err;
 
 	nla = nla_find(nlmsg_attrdata(nlh, hdrlen), nlmsg_attrlen(nlh, hdrlen),
 		       DRBD_NLA_CFG_CONTEXT);
 	if (!nla)
 		return NULL;
-	return drbd_nla_find_nested(maxtype, nla, __nla_type(attr));
+	err = drbd_nla_parse_nested(tb, maxtype, nla, drbd_cfg_context_nl_policy);
+	if (err)
+		return ERR_PTR(err);
+	return tb[__nla_type(attr)];
 }
 
 static void resource_to_info(struct resource_info *, struct drbd_resource *);
