@@ -5534,6 +5534,11 @@ adm_del_path(struct drbd_config_context *adm_ctx,  struct genl_info *info)
 	kfree(nested_attr_tb);
 	nested_attr_tb = NULL;
 
+	if (!(my_addr && peer_addr)) {
+		drbd_msg_put_info(adm_ctx->reply_skb, "connection endpoint(s) missing");
+		return ERR_INVALID_REQUEST;
+	}
+
 	list_for_each_entry(path, &transport->paths, list)
 		nr_paths++;
 
