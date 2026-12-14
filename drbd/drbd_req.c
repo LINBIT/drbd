@@ -1000,6 +1000,15 @@ static void mod_rq_state(struct drbd_request *req, struct bio_and_error *m,
 	/* apply */
 	spin_lock(&req->rq_lock); /* local IRQ already disabled */
 
+	/* Confirm-before-complete: a completion hold (RQ_UNCONF_GEN) is only
+	 * valid in exchange for the RQ_NET_PENDING it clears. A late ack for a
+	 * write that is no longer pending (protocol A write acked because the
+	 * peer is in resync) must not re-arm completion of a completed request.
+	 */
+	if ((set_local & RQ_UNCONF_GEN) && idx != -1 &&
+	    !(req->net_rq_state[idx] & RQ_NET_PENDING))
+		set_local &= ~(RQ_COMPLETION_SUSP | RQ_UNCONF_GEN);
+
 	old_local = req->local_rq_state;
 	req->local_rq_state &= ~clear_local;
 	req->local_rq_state |= set_local;
