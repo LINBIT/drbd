@@ -321,6 +321,17 @@ static struct drbd_epoch *previous_epoch(struct drbd_connection *connection, str
 	return prev;
 }
 
+static unsigned int max_buffers(struct drbd_connection *connection)
+{
+	unsigned int mxb;
+
+	rcu_read_lock();
+	mxb = rcu_dereference(connection->transport.net_conf)->max_buffers;
+	rcu_read_unlock();
+
+	return mxb;
+}
+
 static void rs_sectors_came_in(struct drbd_peer_device *peer_device, int size)
 {
 	int rs_sect_in = atomic_add_return(size >> 9, &peer_device->rs_sect_in);
@@ -369,14 +380,13 @@ static struct page *
 __drbd_alloc_pages(struct drbd_connection *connection, gfp_t gfp_mask, int order, bool throttle)
 {
 	struct page *page;
-	unsigned int mxb;
 
-	rcu_read_lock();
-	mxb = rcu_dereference(connection->transport.net_conf)->max_buffers;
-	rcu_read_unlock();
+	if (throttle) {
+		unsigned int mxb = max_buffers(connection);
 
-	if (throttle && atomic_read(&connection->pp_in_use) >= mxb)
-		schedule_timeout_interruptible(HZ / 10);
+		wait_event_interruptible_timeout(connection->pp_wait,
+				atomic_read(&connection->pp_in_use) < mxb, HZ / 10);
+	}
 
 	if (order == 0)
 		page = mempool_alloc(&drbd_buffer_page_pool, gfp_mask);
@@ -455,16 +465,12 @@ struct page *drbd_alloc_pages_split(struct drbd_transport *transport, gfp_t gfp_
 {
 	struct drbd_connection *connection =
 		container_of(transport, struct drbd_connection, transport);
+	unsigned int mxb = max_buffers(connection);
 	struct page *page = NULL;
-	unsigned int mxb;
 	int o = *order;
 
-	rcu_read_lock();
-	mxb = rcu_dereference(connection->transport.net_conf)->max_buffers;
-	rcu_read_unlock();
-
-	if (atomic_read(&connection->pp_in_use) >= mxb)
-		schedule_timeout_interruptible(HZ / 10);
+	wait_event_interruptible_timeout(connection->pp_wait,
+			atomic_read(&connection->pp_in_use) < mxb, HZ / 10);
 
 	for (; o > 0; o--) {
 		page = alloc_pages(gfp_mask | __GFP_NORETRY | __GFP_NOWARN, o);
@@ -508,6 +514,8 @@ void drbd_free_page(struct drbd_transport *transport, struct page *page)
 	i = atomic_sub_return(1 << order, &connection->pp_in_use);
 	if (i < 0)
 		drbd_warn(connection, "ASSERTION FAILED: pp_in_use: %d < 0\n", i);
+	if (wq_has_sleeper(&connection->pp_wait) && i < max_buffers(connection))
+		wake_up(&connection->pp_wait);
 }
 EXPORT_SYMBOL(drbd_free_page);
 
