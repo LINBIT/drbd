@@ -944,12 +944,14 @@ static int nla_put_drbd_cfg_context(struct sk_buff *skb,
 	if (resource)
 		nla_put_string(skb, DRBD_A_DRBD_CFG_CONTEXT_CTX_RESOURCE_NAME, resource->name);
 	if (connection) {
+		struct drbd_net_conf *nc;
+
 		nla_put_u32(skb, DRBD_A_DRBD_CFG_CONTEXT_CTX_PEER_NODE_ID,
 			    connection->peer_node_id);
 		rcu_read_lock();
-		if (connection->transport.net_conf)
-			nla_put_string(skb, DRBD_A_DRBD_CFG_CONTEXT_CTX_CONN_NAME,
-				       connection->transport.net_conf->name);
+		nc = rcu_dereference(connection->transport.net_conf);
+		if (nc)
+			nla_put_string(skb, DRBD_A_DRBD_CFG_CONTEXT_CTX_CONN_NAME, nc->name);
 		rcu_read_unlock();
 	}
 	if (path) {
