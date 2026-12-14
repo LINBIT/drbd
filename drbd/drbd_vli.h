@@ -297,8 +297,10 @@ static inline int bitstream_get_bits(struct bitstream *bs, u64 *out, int bits)
 	/* n may be at most 9, if cur.bit + bits > 64 */
 	/* which means this copies at most 8 byte */
 	if (n) {
-		memcpy(&val, bs->cur.b+1, n - 1);
-		val = le64_to_cpu(val) << (8 - bs->cur.bit);
+		__le64 le_val = 0;
+
+		memcpy(&le_val, bs->cur.b + 1, n - 1);
+		val = le64_to_cpu(le_val) << (8 - bs->cur.bit);
 	}
 
 	/* we still need the low bits */
