@@ -5606,7 +5606,8 @@ u64 drbd_weak_nodes_device(struct drbd_device *device)
 }
 
 
-static enum drbd_mint_outcome __new_current_uuid_prepare(struct drbd_device *device, bool forced)
+static enum drbd_mint_outcome __new_current_uuid_prepare(struct drbd_device *device, bool forced,
+							  bool by_user)
 {
 	u64 got_new_bitmap_uuid, val, old_current_uuid;
 	bool day0, pushed;
@@ -5623,7 +5624,7 @@ static enum drbd_mint_outcome __new_current_uuid_prepare(struct drbd_device *dev
 	 * every absent peer already sees a current UUID it does not have, so
 	 * the divergence is recorded and a further one records nothing.
 	 */
-	if (!got_new_bitmap_uuid && !day0) {
+	if (!got_new_bitmap_uuid && !day0 && !by_user) {
 		spin_unlock_irq(&device->ldev->md.uuid_lock);
 		return MINT_UNNECESSARY;
 	}
@@ -5673,7 +5674,7 @@ static enum drbd_mint_outcome __drbd_uuid_new_current_send(struct drbd_device *d
 	u64 weak_nodes;
 
 	down_write(&device->uuid_sem);
-	outcome = __new_current_uuid_prepare(device, forced);
+	outcome = __new_current_uuid_prepare(device, forced, false);
 	if (outcome != MINT_MINTED) {
 		up_write(&device->uuid_sem);
 		return outcome;
@@ -5695,7 +5696,7 @@ static void __drbd_uuid_new_current_holding_uuid_sem(struct drbd_device *device)
 {
 	u64 weak_nodes;
 
-	if (__new_current_uuid_prepare(device, false) != MINT_MINTED)
+	if (__new_current_uuid_prepare(device, false, true) != MINT_MINTED)
 		return;
 	weak_nodes = drbd_weak_nodes_device(device);
 	__new_current_uuid_info(device, weak_nodes);
@@ -6066,7 +6067,7 @@ enum drbd_mint_outcome drbd_uuid_new_current(struct drbd_device *device, bool fo
 	return MINT_UNNECESSARY;
 }
 
-void drbd_uuid_new_current_by_user(struct drbd_device *device)
+void drbd_uuid_new_current_by_user(struct drbd_device *device, bool clear_bm)
 {
 	struct drbd_peer_device *peer_device;
 	u64 peer_mask = 0;
@@ -6077,9 +6078,12 @@ void drbd_uuid_new_current_by_user(struct drbd_device *device)
 	for_each_peer_device(peer_device, device) {
 		u64 bm_uuid = drbd_bitmap_uuid(peer_device);
 
+		peer_mask |= NODE_MASK(peer_device->node_id);
+		/* The kept bits cover what changed since the slot's UUID */
+		if (!clear_bm && peer_device->bitmap_index != -1)
+			continue;
 		__drbd_uuid_set_bitmap(peer_device, 0);
 		inject_history(&device->ldev->md, bm_uuid);
-		peer_mask |= NODE_MASK(peer_device->node_id);
 	}
 	spin_unlock_irq(&device->ldev->md.uuid_lock);
 
@@ -6109,7 +6113,7 @@ void drbd_uuid_new_current_by_user(struct drbd_device *device)
 		if (peer_mask & NODE_MASK(node_id))
 			continue; /* covered by for_each_peer_device above */
 		bm_uuid = pm->bitmap_uuid;
-		if (!bm_uuid)
+		if (!bm_uuid || (!clear_bm && pm->bitmap_index != -1))
 			continue;
 		drbd_set_peer_bitmap_uuid(pm, 0, 0);
 		drbd_md_mark_dirty(device);
