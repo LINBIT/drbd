@@ -1189,13 +1189,19 @@ static int legacy_emit_path(struct sk_buff *skb, struct netlink_callback *cb, in
 static struct nlattr *find_cfg_context_attr(const struct nlmsghdr *nlh, int attr)
 {
 	const unsigned int hdrlen = GENL_HDRLEN + sizeof(struct drbd_genlmsghdr);
+	const int maxtype = ARRAY_SIZE(drbd_drbd_cfg_context_nl_policy) - 1;
+	struct nlattr *tb[ARRAY_SIZE(drbd_drbd_cfg_context_nl_policy)];
 	struct nlattr *nla;
+	int err;
 
 	nla = nla_find(nlmsg_attrdata(nlh, hdrlen), nlmsg_attrlen(nlh, hdrlen),
 		       DRBD_NLA_CFG_CONTEXT);
 	if (!nla)
 		return NULL;
-	return nla_find_nested(nla, attr);
+	err = nla_parse_nested_deprecated(tb, maxtype, nla, drbd_drbd_cfg_context_nl_policy, NULL);
+	if (err)
+		return ERR_PTR(err);
+	return tb[attr];
 }
 
 /*

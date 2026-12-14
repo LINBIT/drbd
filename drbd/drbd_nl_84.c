@@ -2416,13 +2416,19 @@ int drbd_adm_dump_peer_devices_done(struct netlink_callback *cb)
 static struct nlattr *compat84_find_cfg_context_attr(const struct nlmsghdr *nlh, int attr)
 {
 	const unsigned int hdrlen = GENL_HDRLEN + sizeof(struct drbd_genlmsghdr);
+	const int maxtype = ARRAY_SIZE(drbd_drbd_cfg_context_nl_policy) - 1;
+	struct nlattr *tb[ARRAY_SIZE(drbd_drbd_cfg_context_nl_policy)];
 	struct nlattr *nla;
+	int err;
 
 	nla = nla_find(nlmsg_attrdata(nlh, hdrlen), nlmsg_attrlen(nlh, hdrlen),
 		       DRBD_NLA_CFG_CONTEXT);
 	if (!nla)
 		return NULL;
-	return nla_find_nested(nla, attr);
+	err = nla_parse_nested_deprecated(tb, maxtype, nla, drbd_drbd_cfg_context_nl_policy, NULL);
+	if (err)
+		return ERR_PTR(err);
+	return tb[attr];
 }
 
 /*
@@ -2908,6 +2914,8 @@ int drbd_nl_get_status_dumpit(struct sk_buff *skb, struct netlink_callback *cb)
 
 	/* First call: is the request scoped to one resource by name? */
 	nla = compat84_find_cfg_context_attr(cb->nlh, DRBD_A_DRBD_CFG_CONTEXT_CTX_RESOURCE_NAME);
+	if (IS_ERR(nla))
+		return PTR_ERR(nla);
 	if (!nla)
 		goto dump; /* no filter: dump every resource */
 

@@ -2140,13 +2140,19 @@ static int drbd2_emit_path(struct sk_buff *skb, struct netlink_callback *cb, int
  */
 static struct nlattr *drbd2_find_context_attr(const struct nlmsghdr *nlh, int attr)
 {
+	struct nlattr *tb[DRBD2_A_CONTEXT_PEER_ADDRESS + 1];
 	struct nlattr *nla;
+	int err;
 
 	nla = nla_find(nlmsg_attrdata(nlh, GENL_HDRLEN),
 		       nlmsg_attrlen(nlh, GENL_HDRLEN), DRBD2_A_CONTEXT);
 	if (!nla)
 		return NULL;
-	return nla_find_nested(nla, attr);
+	err = nla_parse_nested(tb, DRBD2_A_CONTEXT_PEER_ADDRESS, nla,
+			       drbd2_context_nl_policy, NULL);
+	if (err)
+		return ERR_PTR(err);
+	return tb[attr];
 }
 
 /*
