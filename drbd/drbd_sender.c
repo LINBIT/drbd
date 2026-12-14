@@ -3189,9 +3189,15 @@ static void check_wf_bitmap_t(struct drbd_peer_device *peer_device)
 	unsigned long timeout = drbd_wf_bitmap_t_timeout(connection);
 
 	if (!test_bit(WF_BITMAP_T_WATCHED, peer_device->flags) ||
-	    peer_device->repl_state[NOW] != L_WF_BITMAP_T ||
-	    time_before(jiffies, peer_device->wf_bitmap_t_since + timeout))
+	    peer_device->repl_state[NOW] != L_WF_BITMAP_T)
 		return;
+
+	/* The net timeout was raised since the timer was armed */
+	if (time_before(jiffies, peer_device->wf_bitmap_t_since + timeout)) {
+		mod_timer(&peer_device->wf_bitmap_t_timer,
+			  peer_device->wf_bitmap_t_since + timeout);
+		return;
+	}
 
 	if (peer_device->last_repl_state != L_ESTABLISHED &&
 	    peer_device->last_repl_state != L_WF_BITMAP_T) {
