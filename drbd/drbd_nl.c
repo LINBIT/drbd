@@ -3743,7 +3743,8 @@ int drbd_adm_attach(struct drbd_adm_ctx *adm_ctx)
 		/* at least one MB, otherwise it does not make sense */
 		min_md_device_sectors = (2<<10);
 	} else {
-		min_md_device_sectors = (128 << 20 >> 9) * (new_disk_conf->meta_dev_idx + 1);
+		min_md_device_sectors =
+			(128 << 20 >> 9) * ((sector_t)new_disk_conf->meta_dev_idx + 1);
 	}
 
 	if (drbd_get_capacity(nbc->md_bdev) < min_md_device_sectors) {
