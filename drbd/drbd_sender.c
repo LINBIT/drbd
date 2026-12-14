@@ -1786,8 +1786,8 @@ static int make_ov_request(struct drbd_peer_device *peer_device, int cancel)
 					       REQ_NO_BIO);
 		if (!peer_req) {
 			drbd_err(device, "Could not allocate online verify request\n");
-			put_ldev(device);
-			return 0;
+			/* correct rs_in_flight and retry after the delay */
+			break;
 		}
 
 		peer_req->i.size = size;
