@@ -443,6 +443,9 @@ int main(int argc, char **argv)
 	      COMPAT_HAVE_KVFREE_RCU, "present");
 #endif
 
+	patch(1, "unrcu_pointer", true, false,
+	      COMPAT_HAVE_UNRCU_POINTER, "present");
+
 	patch(1, "get_random_u32_below", true, false,
 	      COMPAT_HAVE_GET_RANDOM_U32_BELOW, "present");
 
