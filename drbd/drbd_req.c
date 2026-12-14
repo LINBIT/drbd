@@ -527,6 +527,13 @@ void drbd_release_conflicts(struct drbd_device *device, struct drbd_interval *re
 		if (test_bit(INTERVAL_SUBMIT_CONFLICT_QUEUED, &i->flags))
 			continue;
 
+		/* Queued by whoever canceled it. Once the conflict submitter
+		 * has taken it off the list it owns it, and frees it after
+		 * dropping interval_lock: queueing it again would free it twice.
+		 */
+		if (test_bit(INTERVAL_CANCELED, &i->flags))
+			continue;
+
 		/* Verify requests never wait for conflicting intervals. If
 		 * there are no conflicts, they are marked direcly as
 		 * submitted. Hence we should not see any here. */
