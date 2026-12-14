@@ -6430,6 +6430,30 @@ static int drbd_bmio_set_susp_al(struct drbd_device *device, struct drbd_peer_de
 	return rv;
 }
 
+/*
+ * The bits that invalidate-remote sets on an unconnected Primary survive the
+ * connect only if the handshake decides on a bitmap-based resync. DRBD 9
+ * defers the new current UUID after the loss of a peer to the first I/O. On
+ * an idle Primary both sides would still have the same current UUID, the
+ * handshake would find nothing to sync and clear the bitmap. Mint the
+ * generation the first I/O would mint, so that the old current UUID becomes
+ * the peer slot's bitmap UUID. MINT_UNNECESSARY means a former mint already
+ * recorded the divergence.
+ */
+static bool mint_for_invalidate_peer(struct drbd_device *device)
+{
+	enum drbd_mint_outcome outcome;
+	bool through_executor;
+
+	through_executor = drbd_gen_obligation_mint_start(device);
+	outcome = drbd_uuid_new_current(device, false);
+	if (through_executor) {
+		drbd_gen_obligation_mint_done(device, outcome);
+		wake_up(&device->misc_wait);
+	}
+	return outcome == MINT_MINTED || outcome == MINT_UNNECESSARY;
+}
+
 static int full_sync_from_peer(struct drbd_peer_device *peer_device)
 {
 	struct drbd_device *device = peer_device->device;
@@ -6448,7 +6472,8 @@ static int full_sync_from_peer(struct drbd_peer_device *peer_device)
 			if (retcode >= SS_SUCCESS) {
 				if (drbd_bitmap_io(device, &drbd_bmio_set_susp_al,
 						   "set_n_write from invalidate_peer",
-						   BM_LOCK_CLEAR | BM_LOCK_BULK, peer_device))
+						   BM_LOCK_CLEAR | BM_LOCK_BULK, peer_device) ||
+				    !mint_for_invalidate_peer(device))
 					retcode = ERR_IO_MD_DISK;
 			}
 		} else {
