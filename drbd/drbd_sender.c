@@ -2603,8 +2603,6 @@ int w_e_end_ov_req(struct drbd_work *w, int cancel)
 	if (dagtag_result.err)
 		goto out;
 
-	set_bit(INTERVAL_READY_TO_SEND, &peer_req->i.flags);
-
 	digest_size = crypto_shash_digestsize(peer_device->connection->verify_tfm);
 	/* FIXME if this allocation fails, online verify will not terminate! */
 	digest = drbd_prepare_drequest_csum(peer_req, cmd, digest_size,
@@ -2627,6 +2625,9 @@ int w_e_end_ov_req(struct drbd_work *w, int cancel)
 	drbd_peer_req_strip_bio(peer_req);
 
 	inc_rs_pending(peer_device);
+
+	/* After setting this, got_OVResult() can find and free peer_req. */
+	set_bit(INTERVAL_READY_TO_SEND, &peer_req->i.flags);
 
 	err = drbd_send_command(peer_device, cmd, DATA_STREAM);
 	if (err)
