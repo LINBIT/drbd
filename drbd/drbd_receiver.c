@@ -10021,6 +10021,13 @@ static int receive_twopc(struct drbd_connection *connection, struct packet_info 
 		reply.initiator_node_id = be32_to_cpu(p->u32_initiator_node_id);
 		reply.target_node_id = be32_to_cpu(p->u32_target_node_id);
 	}
+	if (reply.initiator_node_id < 0 || reply.initiator_node_id >= DRBD_NODE_ID_MAX ||
+	    reply.target_node_id < -1 || reply.target_node_id >= DRBD_NODE_ID_MAX) {
+		drbd_err(connection, "%s with invalid node ids: initiator %d, target %d\n",
+			 drbd_packet_name(pi->cmd),
+			 reply.initiator_node_id, reply.target_node_id);
+		return -EPROTO;
+	}
 	reply.reachable_nodes = directly_connected_nodes(resource, NOW) |
 				NODE_MASK(resource->res_opts.node_id);
 
