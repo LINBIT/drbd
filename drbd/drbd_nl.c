@@ -5622,6 +5622,11 @@ adm_del_path(struct drbd_adm_ctx *adm_ctx)
 		return ERR_MANDATORY_TAG;
 	}
 
+	if (!(pp.my_addr_len && pp.peer_addr_len)) {
+		drbd_adm_msg(adm_ctx, "%s", "connection endpoint(s) missing");
+		return ERR_INVALID_REQUEST;
+	}
+
 	list_for_each_entry(path, &transport->paths, list)
 		nr_paths++;
 
