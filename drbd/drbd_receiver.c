@@ -1333,6 +1333,7 @@ start:
 	clear_bit(DISCONNECT_EXPECTED, &connection->flags);
 	clear_bit(WAIT_FOR_PEER_CLOSE, &connection->flags);
 	clear_bit(ABORT_DRAIN, &connection->flags);
+	clear_bit(HANDSHAKE_DONE, &connection->flags);
 	/* A send that failed on the previous socket must not fail this attempt:
 	 * C_CONNECTING lets other threads flush before the transport is up.
 	 */
@@ -1435,6 +1436,7 @@ start:
 			goto retry;
 		}
 	}
+	set_bit(HANDSHAKE_DONE, &connection->flags);
 
 	discard_my_data = test_bit(CONN_DISCARD_MY_DATA, &connection->flags);
 
@@ -15459,6 +15461,14 @@ static int decode_meta_cmd(struct drbd_connection *connection, const u8 *pos, st
 		drbd_err(connection, "Unexpected meta packet %s (0x%04x)\n",
 			 drbd_packet_name(pi->cmd), pi->cmd);
 		return -ENOENT;
+	}
+
+	/* Until then the peer is whoever reached our address. */
+	if (!test_bit(HANDSHAKE_DONE, &connection->flags) &&
+	    pi->cmd != P_PING && pi->cmd != P_PING_ACK) {
+		drbd_err(connection, "Meta packet %s (0x%04x) before the handshake completed\n",
+			 drbd_packet_name(pi->cmd), pi->cmd);
+		return -EPROTO;
 	}
 
 	cmd = &ack_receiver_tbl[pi->cmd];
