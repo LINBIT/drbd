@@ -796,6 +796,7 @@ enum peer_device_flag {
 	BITMAP_HELD_AT_PRIMARY_LOSS, /* had bits before the last lost primary */
 	UNSTABLE_RESYNC,	/* Sync source went unstable during resync. */
 	WF_BITMAP_T_WATCHED,	/* drbd_resync() decided L_WF_BITMAP_T on its own */
+	CLEAR_BITMAP_ON_RECEIVE, /* the source's bitmap replaces this slot's bits */
 	PEER_UPGRADE_PREDICTED,	/* Recorded the peer UpToDate before its P_STATE */
 	REHANDSHAKE_OUTDATED,	/* Our disk rose next to this Outdated peer;
 				 * rehandshake_work runs the handshake again
