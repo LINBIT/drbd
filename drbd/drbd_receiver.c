@@ -362,10 +362,28 @@ static unsigned int max_buffers(struct drbd_connection *connection)
 static void rs_sectors_came_in(struct drbd_peer_device *peer_device, int size)
 {
 	int rs_sect_in = atomic_add_return(size >> 9, &peer_device->rs_sect_in);
+	enum drbd_repl_state repl_state = READ_ONCE(peer_device->repl_state[NOW]);
+	int outstanding;
 
 	/* When resync runs faster than anticipated, consider running the
-	 * resync_work early. */
-	if (rs_sect_in >= drbd_rs_outstanding(peer_device))
+	 * resync_work early.
+	 *
+	 * Only a peer device that makes requests paces them against the work
+	 * parked at the depth bound. Once it has stopped (weak sync source
+	 * aborted, resync paused), the last reply is the only event that
+	 * queues the resync_work which clears resync_active, and
+	 * w_resync_timer() checks rs_sect_in against rs_in_flight alone.
+	 * Taking the parked writes into account here would skip that last
+	 * reply whenever a write is still parked when it arrives; unparking
+	 * does not come back here, so resync_active would stay set and
+	 * drbd_select_sync_target() would keep every other sync target paused.
+	 */
+	if (repl_state == L_SYNC_TARGET || repl_state == L_VERIFY_S)
+		outstanding = drbd_rs_outstanding(peer_device);
+	else
+		outstanding = READ_ONCE(peer_device->rs_in_flight);
+
+	if (rs_sect_in >= outstanding)
 		drbd_rs_all_in_flight_came_back(peer_device, rs_sect_in);
 }
 
