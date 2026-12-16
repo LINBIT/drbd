@@ -61,12 +61,24 @@ ifdef deb_build_parallel
 endif
 
 DEB_BUILD_ARCH := $(shell dpkg --print-architecture)
+
+# Set DRBD_SIGN_KEY (private key) and DRBD_SIGN_CERT (x509 certificate) to
+# sign the modules; a signing error then fails the build. We call sign-file
+# ourselves because the kernel's modules_install ignores signing errors for
+# external modules, and Ubuntu's does not sign them at all. For the same
+# reason modules_install is told not to sign (CONFIG_MODULE_SIG_ALL=).
+sign_hash = $(or $(shell sed -ne 's/^CONFIG_MODULE_SIG_HASH="\?\([^"]*\)"\?$$/\1/p' $(KSRC)/include/config/auto.conf),sha512)
+
 binary-modules: prep-deb-files
 	dh_testdir
 	dh_testroot
 	dh_clean -k
 	$(MAKE) $(-j) -C drbd KERNEL_SOURCES=$(KSRC) MODVERSIONS=detect KERNEL=linux-$(KVERS) KDIR=$(KSRC) $(extra_make_flags)
-	$(MAKE) -C $(KSRC) M=$(CURDIR)/drbd/build-current/ modules_install INSTALL_MOD_PATH=$(CURDIR)/debian/$(PKGNAME) INSTALL_MOD_DIR=updates CONFIG_MODULE_SIG_ALL=y CONFIG_MODULE_SIG_KEY=certs/signing_key.pem
+	set -e; if [ -n "$(DRBD_SIGN_KEY)" ]; then \
+		find drbd/build-current/ -name '*.ko' -print0 | \
+			xargs -0 -n1 $(KSRC)/scripts/sign-file $(sign_hash) "$(DRBD_SIGN_KEY)" "$(DRBD_SIGN_CERT)"; \
+	fi
+	$(MAKE) -C $(KSRC) M=$(CURDIR)/drbd/build-current/ modules_install INSTALL_MOD_PATH=$(CURDIR)/debian/$(PKGNAME) INSTALL_MOD_DIR=updates CONFIG_MODULE_SIG_ALL=
 	install -m644 -b -D drbd/build-current/Module.symvers $(DEB_DESTDIR)/Module.symvers.$(KVERS).$(DEB_BUILD_ARCH)
 	dh_installdocs
 	dh_installchangelogs
