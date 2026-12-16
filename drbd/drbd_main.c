@@ -1588,6 +1588,32 @@ static int _drbd_send_uuids(struct drbd_peer_device *peer_device, u64 uuid_flags
 	return drbd_send_command(peer_device, P_UUIDS, DATA_STREAM);
 }
 
+/* Does a slot other than the peer's own differ from what the last P_UUIDS110
+ * to the peer said? The peer decides from what was sent.
+ */
+bool drbd_sent_bitmap_slots_changed(struct drbd_peer_device *peer_device)
+{
+	struct drbd_device *device = peer_device->device;
+	struct drbd_peer_md *peer_md = device->ldev->md.peers;
+	int day0 = READ_ONCE(peer_device->comm_day0_node_id);
+	int i;
+
+	for (i = 0; i < DRBD_NODE_ID_MAX; i++) {
+		bool sent_now;
+		u64 now;
+
+		if (i == device->ldev->md.node_id || i == peer_device->node_id)
+			continue;
+		sent_now = test_bit(__MDF_HAVE_BITMAP, &peer_md[i].flags) ||
+			test_bit(__MDF_NODE_EXISTS, &peer_md[i].flags) ||
+			(i == day0 && peer_md[i].bitmap_uuid);
+		now = sent_now ? peer_md[i].bitmap_uuid : 0;
+		if (now != peer_device->comm_bitmap_uuids[i])
+			return true;
+	}
+	return false;
+}
+
 static u64 __bitmap_uuid(struct drbd_device *device, int node_id)
 {
 	struct drbd_peer_device *peer_device;
@@ -1716,6 +1742,7 @@ static int _drbd_send_uuids110(struct drbd_peer_device *peer_device, u64 uuid_fl
 			uuid_flags |= (u64)i << UUID_FLAG_UNALLOC_SHIFT;
 			uuid_flags |= UUID_FLAG_HAS_UNALLOC;
 		}
+		peer_device->comm_bitmap_uuids[i] = send_this ? peer_md[i].bitmap_uuid : 0;
 		if (send_this) {
 			bitmap_uuids_mask |= NODE_MASK(i);
 			p->other_uuids[pos++] = cpu_to_be64(val);

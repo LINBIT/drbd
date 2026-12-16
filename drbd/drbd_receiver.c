@@ -6387,7 +6387,7 @@ static enum sync_strategy drbd_uuid_compare(struct drbd_peer_device *peer_device
 	struct drbd_device *device = peer_device->device;
 	const int node_id = device->resource->res_opts.node_id;
 	bool my_current_in_peers_history, peers_current_in_my_history;
-	bool bitmap_matches, flags_matches, uuid_matches;
+	bool bitmap_matches, flags_matches, uuid_matches, slots_match;
 	u64 resolved_uuid, bitmap_uuid;
 	u64 local_uuid_flags = 0;
 	u64 self, peer;
@@ -6401,6 +6401,8 @@ static enum sync_strategy drbd_uuid_compare(struct drbd_peer_device *peer_device
 
 	uuid_matches = resolved_uuid == (peer_device->comm_current_uuid & ~UUID_PRIMARY);
 	bitmap_matches = bitmap_uuid == peer_device->comm_bitmap_uuid;
+	slots_match = connection->agreed_pro_version < 110 ||
+		!drbd_sent_bitmap_slots_changed(peer_device);
 	/* UUID_FLAG_INCONSISTENT is not relevant for the handshake, allow it to change.
 	 * UUID_FLAG_BITMAP_AUTHORITATIVE moves with the first bit set or last bit
 	 * cleared toward the peer; the handshake reads the value that was sent.
@@ -6409,7 +6411,9 @@ static enum sync_strategy drbd_uuid_compare(struct drbd_peer_device *peer_device
 			  ~(UUID_FLAG_INCONSISTENT | UUID_FLAG_BITMAP_AUTHORITATIVE));
 	if (!test_bit(INITIAL_STATE_SENT, peer_device->flags)) {
 		drbd_warn(peer_device, "Initial UUIDs and state not sent yet. Not verifying\n");
-	} else if (!uuid_matches || !flags_matches || !bitmap_matches) {
+	} else if (!uuid_matches || !flags_matches || !bitmap_matches || !slots_match) {
+		if (!slots_match)
+			drbd_warn(peer_device, "My bitmap slots changed during handshake.\n");
 		if (!uuid_matches)
 			drbd_warn(peer_device, "My current UUID changed during handshake.\n");
 		if (!bitmap_matches)
