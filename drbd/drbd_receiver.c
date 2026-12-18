@@ -10843,6 +10843,8 @@ static int receive_state(struct drbd_connection *connection, struct packet_info 
 	 */
 	prev_peer_repl_state = peer_device->last_repl_state;
 	WRITE_ONCE(peer_device->last_repl_state, peer_state.conn);
+	if (peer_state.conn != prev_peer_repl_state)
+		drbd_peer_reports_sync_target(peer_device);
 
 	read_lock_irq(&resource->state_rwlock);
 	old_peer_state = drbd_get_peer_device_state(peer_device, NOW);

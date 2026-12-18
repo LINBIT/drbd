@@ -187,6 +187,7 @@ enum drbd_state_rv stable_change_repl_state(struct drbd_peer_device *peer_device
 
 void __change_peer_disk_state(struct drbd_peer_device *peer_device,
 			      enum drbd_disk_state disk_state);
+void drbd_peer_reports_sync_target(struct drbd_peer_device *peer_device);
 void __downgrade_peer_disk_states(struct drbd_connection *connection,
 				  enum drbd_disk_state disk_state);
 void __outdate_myself(struct drbd_resource *resource);

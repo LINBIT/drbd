@@ -2665,6 +2665,37 @@ static void drbd_select_sync_target(struct drbd_device *device)
 	}
 }
 
+static bool peer_is_sync_target(enum drbd_repl_state peer_repl_state)
+{
+	switch (peer_repl_state) {
+	case L_WF_BITMAP_T:
+	case L_STARTING_SYNC_T:
+	case L_WF_SYNC_UUID:
+	case L_SYNC_TARGET:
+	case L_PAUSED_SYNC_T:
+		return true;
+	default:
+		return false;
+	}
+}
+
+/* As sync source we lower the peer disk state ourselves. Until the peer
+ * reports a sync target state, neither persist nor keep that on its own.
+ */
+static bool peer_outdated_unconfirmed(struct drbd_peer_device *peer_device,
+				      enum which_state which)
+{
+	switch (peer_device->repl_state[which]) {
+	case L_WF_BITMAP_S:
+	case L_STARTING_SYNC_S:
+	case L_SYNC_SOURCE:
+	case L_PAUSED_SYNC_S:
+		return !peer_is_sync_target(READ_ONCE(peer_device->last_repl_state));
+	default:
+		return false;
+	}
+}
+
 static void sanitize_state(struct drbd_resource *resource)
 {
 	enum drbd_role *role = resource->role;
@@ -2785,7 +2816,9 @@ static void sanitize_state(struct drbd_resource *resource)
 			if (repl_state[NEW] < L_ESTABLISHED) {
 				peer_device->resync_susp_peer[NEW] = false;
 				if (peer_disk_state[NEW] > D_UNKNOWN ||
-				    peer_disk_state[NEW] < D_INCONSISTENT)
+				    peer_disk_state[NEW] < D_INCONSISTENT ||
+				    (peer_disk_state[NEW] == peer_disk_state[OLD] &&
+				     peer_outdated_unconfirmed(peer_device, OLD)))
 					peer_disk_state[NEW] = D_UNKNOWN;
 			}
 			if (repl_state[OLD] >= L_ESTABLISHED && repl_state[NEW] < L_ESTABLISHED) {
@@ -3598,17 +3631,18 @@ static bool test_and_assign_bit(int nr, unsigned long *addr, bool value)
 }
 
 /* Bring the peer's meta-data flags in line with the new state. */
-static void update_peer_md_flags(struct drbd_peer_device *peer_device)
+static void update_peer_md_flags(struct drbd_peer_device *peer_device, enum which_state which)
 {
 	struct drbd_device *device = peer_device->device;
 	unsigned long *mdf = &device->ldev->md.peers[peer_device->node_id].flags;
-	enum drbd_disk_state pdsk = peer_device->disk_state[NEW];
+	enum drbd_disk_state pdsk = peer_device->disk_state[which];
 	bool changed;
 
 	changed = test_and_assign_bit(__MDF_PEER_CONNECTED, mdf,
-			peer_device->repl_state[NEW] > L_OFF);
-	changed |= test_and_assign_bit(__MDF_PEER_OUTDATED, mdf,
-			pdsk >= D_INCONSISTENT && pdsk <= D_OUTDATED);
+			peer_device->repl_state[which] > L_OFF);
+	if (!peer_outdated_unconfirmed(peer_device, which))
+		changed |= test_and_assign_bit(__MDF_PEER_OUTDATED, mdf,
+				pdsk >= D_INCONSISTENT && pdsk <= D_OUTDATED);
 	changed |= test_and_assign_bit(__MDF_PEER_FENCING, mdf,
 			peer_device->connection->fencing_policy != FP_DONT_CARE);
 
@@ -3623,6 +3657,23 @@ static void update_peer_md_flags(struct drbd_peer_device *peer_device)
 
 	if (changed)
 		drbd_md_mark_dirty(device);
+}
+
+/* Persist the MDF_PEER_OUTDATED that peer_outdated_unconfirmed() held back */
+void drbd_peer_reports_sync_target(struct drbd_peer_device *peer_device)
+{
+	struct drbd_resource *resource = peer_device->device->resource;
+
+	if (!peer_is_sync_target(READ_ONCE(peer_device->last_repl_state)))
+		return;
+	if (!get_ldev(peer_device->device))
+		return;
+	read_lock_irq(&resource->state_rwlock);
+	if (peer_device->device->disk_state[NOW] != D_NEGOTIATING &&
+	    peer_device->bitmap_index != -1)
+		update_peer_md_flags(peer_device, NOW);
+	read_unlock_irq(&resource->state_rwlock);
+	put_ldev(peer_device->device);
 }
 
 /**
@@ -3896,7 +3947,7 @@ static unsigned int finish_state_change(struct drbd_resource *resource, const ch
 
 			if (disk_state[NEW] != D_NEGOTIATING && get_ldev(device)) {
 				if (peer_device->bitmap_index != -1)
-					update_peer_md_flags(peer_device);
+					update_peer_md_flags(peer_device, NEW);
 
 				/* Peer was forced D_UP_TO_DATE & R_PRIMARY, consider to resync */
 				if (disk_state[OLD] == D_INCONSISTENT &&
