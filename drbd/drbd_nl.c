@@ -4815,7 +4815,8 @@ static int drbd_adm_peer_device_opts(struct sk_buff *skb, struct genl_info *info
 		}
 	}
 
-	if (old_peer_device_conf->bitmap && !new_peer_device_conf->bitmap) {
+	if (old_peer_device_conf->bitmap && !new_peer_device_conf->bitmap &&
+	    peer_device->bitmap_index != -1) {
 		enum drbd_disk_state pdsk = peer_device->disk_state[NOW];
 		enum drbd_disk_state disk = device->disk_state[NOW];
 		if (!(disk == D_DISKLESS || pdsk == D_DISKLESS || pdsk == D_UNKNOWN)) {
