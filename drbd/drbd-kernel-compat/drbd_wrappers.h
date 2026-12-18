@@ -58,6 +58,18 @@ struct bvec_iter {
 #define __GFP_RECLAIM __GFP_WAIT
 #endif
 
+/* introduced in v4.3-8056-gd0164adc89f6 */
+#ifndef __GFP_DIRECT_RECLAIM
+#define __GFP_DIRECT_RECLAIM __GFP_WAIT
+#endif
+
+#ifndef COMPAT_HAVE_GFPFLAGS_ALLOW_BLOCKING
+static inline bool gfpflags_allow_blocking(const gfp_t gfp_flags)
+{
+	return !!(gfp_flags & __GFP_DIRECT_RECLAIM);
+}
+#endif
+
 /* introduced in v4.12-11009-gdcda9b04713c */
 #ifndef __GFP_RETRY_MAYFAIL
 /*

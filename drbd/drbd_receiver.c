@@ -381,7 +381,8 @@ static void rs_sectors_came_in(struct drbd_peer_device *peer_device, int size)
  *
  * If this allocation would exceed the max_buffers setting, we throttle
  * allocation: wait until pages are freed, for at most 100 ms, to give the
- * system some room to breathe.
+ * system some room to breathe. A caller that may not block gets NULL
+ * instead.
  *
  * We do not use max-buffers as hard limit, because it could lead to
  * congestion and further to a distributed deadlock during online-verify or
@@ -399,8 +400,11 @@ struct page *drbd_alloc_pages(struct drbd_transport *transport, unsigned int num
 	unsigned int mxb = max_buffers(connection);
 	struct page *page;
 
-	wait_event_interruptible_timeout(connection->pp_wait,
-			atomic_read(&connection->pp_in_use) < mxb, HZ / 10);
+	if (gfpflags_allow_blocking(gfp_mask))
+		wait_event_interruptible_timeout(connection->pp_wait,
+				atomic_read(&connection->pp_in_use) < mxb, HZ / 10);
+	else if (atomic_read(&connection->pp_in_use) >= mxb)
+		return NULL;
 	page = __drbd_alloc_pages(resource, number, gfp_mask);
 
 	if (page)
