@@ -2198,15 +2198,23 @@ static void __dtr_refill_rx_desc(struct dtr_path *path, enum drbd_stream stream)
 
 	while (atomic_read(&flow->rx_descs_posted) < descs_want_posted &&
 	       atomic_read(&flow->rx_descs_allocated) < descs_max) {
+		gfp_t gfp_mask = (GFP_NOIO & ~__GFP_RECLAIM) | __GFP_NOWARN;
 		int err;
 
-		err = dtr_create_rx_desc(flow, (GFP_NOIO & ~__GFP_RECLAIM) | __GFP_NOWARN, true);
 		/*
 		 * drbd_alloc_pages() goes over the configured max_buffers, but throttles the
 		 * caller with sleeping 100ms for each of those excess pages.  By calling
 		 * without __GFP_RECLAIM we request to get a -ENOMEM instead of sleeping.
-		 * We simply stop refilling then.
+		 * We simply stop refilling then; the next received packet triggers the
+		 * next attempt.
+		 * With no rx_desc posted, the peer cannot send on this flow, and nothing
+		 * triggers another attempt when pages get freed. Accept the throttling
+		 * then; it allocates in any case.
 		 */
+		if (unlikely(atomic_read(&flow->rx_descs_posted) == 0))
+			gfp_mask |= __GFP_RECLAIM;
+
+		err = dtr_create_rx_desc(flow, gfp_mask, true);
 		if (err == -ENOMEM) {
 			break;
 		} else if (err) {
