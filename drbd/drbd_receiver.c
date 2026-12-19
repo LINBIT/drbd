@@ -1196,6 +1196,8 @@ start:
 
 	WRITE_ONCE(connection->net_irq_cpu, -1);
 	clear_bit(NET_IRQ_CPU_CHANGED, &connection->flags);
+	/* No ping of the previous connection is outstanding on the new one */
+	clear_bit(PING_TIMEOUT_ACTIVE, &connection->flags);
 	err = drbd_transport_connect(connection);
 	if (err == -EAGAIN) {
 		enum drbd_conn_state cstate;
