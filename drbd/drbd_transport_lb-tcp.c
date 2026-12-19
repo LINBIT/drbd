@@ -950,7 +950,9 @@ static bool dtl_path_established(struct drbd_transport *transport, struct dtl_pa
 	nc = rcu_dereference(transport->net_conf);
 	timeout = (nc->sock_check_timeo ?: nc->ping_timeo) * HZ / 10;
 	rcu_read_unlock();
-	schedule_timeout_interruptible(timeout);
+	/* dtl_free() waits for the connect worker; do not make it wait out the timeout */
+	wait_event_interruptible_timeout(dtl_transport->connect_wait,
+			!test_bit(DTL_CONNECTING, &dtl_transport->flags), timeout);
 
 	mutex_lock(&dtl_transport->sockets_mutex);
 	established = _dtl_path_established(transport, path);
@@ -958,8 +960,11 @@ static bool dtl_path_established(struct drbd_transport *transport, struct dtl_pa
 	/* The connect worker and the accept worker both get here for the same
 	 * path; the one that comes second finds it established already.
 	 */
-	if (established && !lb && !test_bit(TR_ESTABLISHED, &drbd_path->flags)) {
-		established = dtl_deactivate_other_paths(path);
+	if (established && !test_bit(TR_ESTABLISHED, &drbd_path->flags)) {
+		if (lb)
+			established = test_bit(DTL_CONNECTING, &dtl_transport->flags);
+		else
+			established = dtl_deactivate_other_paths(path);
 
 		if (!established) {
 			dtl_socket_free(transport, &path->flow[DATA_STREAM]);
