@@ -1661,10 +1661,22 @@ static int dtl_prepare_connect(struct drbd_transport *transport)
 {
 	struct dtl_transport *dtl_transport =
 		container_of(transport, struct dtl_transport, transport);
+	bool lb = test_bit(DTL_LOAD_BALANCE, &dtl_transport->flags);
+	enum drbd_stream i;
 
 	dtl_transport->connected_paths = 0;
 	dtl_transport->err = 0;
 	timer_delete_sync(&dtl_transport->control_timer);
+
+	/* A stream carries packets once a path is established, before
+	 * dtl_connect() returns; start its sequences before there is a socket.
+	 */
+	for (i = DATA_STREAM; i <= CONTROL_STREAM; i++) {
+		dtl_transport->streams[i].send_sequence = 1;
+		dtl_transport->streams[i].recv_sequence = 0;
+		if (lb)
+			dtl_transport->streams[i].recv_flow = NULL;
+	}
 
 	/* Drops a leftover signal but honours a stop request: with the peer
 	 * gone that is the only exit from dtl_connect()'s wait.
@@ -1709,19 +1721,10 @@ static void dtl_finish_connect(struct drbd_transport *transport)
 {
 	struct dtl_transport *dtl_transport =
 		container_of(transport, struct dtl_transport, transport);
-	bool lb = test_bit(DTL_LOAD_BALANCE, &dtl_transport->flags);
-	enum drbd_stream i;
 
 	if (dtl_transport->err) {
 		dtl_set_active(transport, false);
 		cancel_delayed_work_sync(&dtl_transport->connect_work);
-	}
-
-	for (i = DATA_STREAM; i <= CONTROL_STREAM; i++) {
-		dtl_transport->streams[i].send_sequence = 1;
-		dtl_transport->streams[i].recv_sequence = 0;
-		if (lb)
-			dtl_transport->streams[i].recv_flow = NULL;
 	}
 }
 
