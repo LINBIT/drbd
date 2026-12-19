@@ -391,8 +391,11 @@ static int dtl_wait_data_cond(struct dtl_transport *dtl_transport,
 
 	for_each_path_ref(drbd_path, transport) {
 		struct dtl_path *path = container_of(drbd_path, struct dtl_path, path);
-		bool established, have_header = false;
+		bool have_header, drained;
 		struct socket *sock;
+		struct tcp_sock *tp;
+		int state;
+		u32 avail;
 
 		if (!test_bit(TR_ESTABLISHED, &drbd_path->flags))
 			continue;
@@ -401,16 +404,17 @@ static int dtl_wait_data_cond(struct dtl_transport *dtl_transport,
 		sock = dtl_flow_get_sock(dtl_transport, flow);
 		if (!sock)
 			continue;
-		established = sock->sk->sk_state == TCP_ESTABLISHED;
-		if (established) {
-			struct tcp_sock *tp = tcp_sk(sock->sk);
-
-			have_header = READ_ONCE(tp->rcv_nxt) - READ_ONCE(tp->copied_seq) >=
-				sizeof(struct dtl_header);
-		}
+		tp = tcp_sk(sock->sk);
+		/* Before rcv_nxt: once the peer's FIN changed the state, rcv_nxt is final. */
+		state = smp_load_acquire(&sock->sk->sk_state);
+		avail = READ_ONCE(tp->rcv_nxt) - READ_ONCE(tp->copied_seq);
+		have_header = avail >= sizeof(struct dtl_header);
+		/* After the peer's FIN, rcv_nxt counts the FIN too. */
+		drained = state != TCP_ESTABLISHED &&
+			  avail <= !!(sock->sk->sk_shutdown & RCV_SHUTDOWN);
 		dtl_flow_put_sock(dtl_transport, flow);
 
-		if (!established)
+		if (drained)
 			continue;
 		if (flow->recv_sequence == stream->recv_sequence + 1)
 			goto found;
