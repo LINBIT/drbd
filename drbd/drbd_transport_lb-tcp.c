@@ -1895,11 +1895,15 @@ static int dtl_select_send_flow(struct dtl_transport *dtl_transport,
 		timeout = nc->timeout * HZ / 10;
 	rcu_read_unlock();
 
-	rem = wait_event_interruptible_timeout(dtl_transport->write_space,
-		(err = dtl_select_send_flow_cond(dtl_transport, st, result)) != -EAGAIN,
-		timeout);
+	do {
+		rem = wait_event_interruptible_timeout(dtl_transport->write_space,
+			(err = dtl_select_send_flow_cond(dtl_transport, st, result)) != -EAGAIN,
+			timeout);
+		if (rem < 0)
+			return rem;
+	} while (err == -EAGAIN && !drbd_stream_send_timed_out(transport, st));
 
-	return rem < 0 ? rem : err;
+	return err;
 }
 
 /* The caller holds @sock as a user of @flow. */
