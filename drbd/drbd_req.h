@@ -357,6 +357,8 @@ void drbd_reclaim_req(struct rcu_head *rp);
 
 /* this is in drbd_main.c */
 void drbd_restart_request(struct drbd_request *req);
+unsigned int drbd_retry_gen(void);
+void drbd_wake_postponed_waiters(void);
 void drbd_restart_suspended_reqs(struct drbd_resource *resource);
 
 /* use this if you don't want to deal with calling complete_master_bio()

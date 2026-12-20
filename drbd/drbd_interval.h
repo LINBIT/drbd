@@ -83,6 +83,12 @@ enum drbd_interval_flags {
 	 * atomic bit operations instead of taking rq_lock.
 	 */
 	INTERVAL_AL_EXTENT_LAST,
+
+	/* For local writes: a postponed write waits for this one to leave the tree. */
+	INTERVAL_POSTPONED_WAITERS,
+
+	/* For local writes: postponed behind a postponed write. */
+	INTERVAL_WAIT_POSTPONED,
 };
 
 /* Intervals used to manage conflicts between application requests and various

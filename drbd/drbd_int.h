@@ -316,6 +316,9 @@ struct drbd_request {
 	 * protected by the locks for those lists */
 	struct list_head list;
 
+	/* retry generation seen when postponed behind a postponed write */
+	unsigned int postponed_gen;
+
 	/* master bio pointer; "immutable" */
 	struct bio *master_bio;
 

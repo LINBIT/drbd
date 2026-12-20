@@ -3788,6 +3788,9 @@ static struct retry_worker {
 
 	spinlock_t lock;
 	struct list_head writes;
+	/* writes postponed behind a postponed write, see drbd_retry_gen() */
+	struct list_head waiting;
+	unsigned int gen;
 } retry;
 
 static void do_retry(struct work_struct *ws)
@@ -3852,10 +3855,18 @@ void drbd_restart_request(struct drbd_request *req)
 	struct drbd_device *device = req->device;
 	struct drbd_resource *resource = device->resource;
 	bool susp = drbd_suspended(device);
+	struct list_head *list;
 	unsigned long flags;
 
 	spin_lock_irqsave(&retry.lock, flags);
-	list_move_tail(&req->list, susp ? &resource->suspended_reqs : &retry.writes);
+	if (susp)
+		list = &resource->suspended_reqs;
+	else if (test_bit(INTERVAL_WAIT_POSTPONED, &req->i.flags) &&
+		 req->postponed_gen == retry.gen)
+		list = &retry.waiting;
+	else
+		list = &retry.writes;
+	list_move_tail(&req->list, list);
 	spin_unlock_irqrestore(&retry.lock, flags);
 
 	/* Drop the extra reference that would otherwise
@@ -3863,7 +3874,31 @@ void drbd_restart_request(struct drbd_request *req)
 	 * do_retry() needs to grab a new one. */
 	dec_ap_bio(req->device, bio_data_dir(req->master_bio));
 
-	if (!susp)
+	if (list == &retry.writes)
+		queue_work(retry.wq, &retry.worker);
+}
+
+/* Read under interval_lock with the conflict; drbd_restart_request() parks the
+ * write only if no drbd_wake_postponed_waiters() ran since.
+ */
+unsigned int drbd_retry_gen(void)
+{
+	return READ_ONCE(retry.gen);
+}
+
+/* called after a write interval with INTERVAL_POSTPONED_WAITERS left the tree */
+void drbd_wake_postponed_waiters(void)
+{
+	unsigned long flags;
+	bool queue;
+
+	spin_lock_irqsave(&retry.lock, flags);
+	WRITE_ONCE(retry.gen, retry.gen + 1);
+	queue = !list_empty(&retry.waiting);
+	list_splice_tail_init(&retry.waiting, &retry.writes);
+	spin_unlock_irqrestore(&retry.lock, flags);
+
+	if (queue)
 		queue_work(retry.wq, &retry.worker);
 }
 
@@ -5057,6 +5092,7 @@ static int __init drbd_init(void)
 	INIT_WORK(&retry.worker, do_retry);
 	spin_lock_init(&retry.lock);
 	INIT_LIST_HEAD(&retry.writes);
+	INIT_LIST_HEAD(&retry.waiting);
 
 	drbd_debugfs_init();
 

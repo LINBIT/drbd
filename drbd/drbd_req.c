@@ -297,10 +297,15 @@ static void drbd_req_done(struct drbd_request *req)
 	 * once it is gone.
 	 */
 	if (s & RQ_WRITE && !drbd_interval_empty(&req->i)) {
+		bool waiters;
+
 		spin_lock(&device->interval_lock); /* local irq already disabled */
 		drbd_remove_interval(&device->requests, &req->i);
 		drbd_release_conflicts(device, &req->i);
+		waiters = test_bit(INTERVAL_POSTPONED_WAITERS, &req->i.flags);
 		spin_unlock(&device->interval_lock);
+		if (waiters)
+			drbd_wake_postponed_waiters();
 	}
 
 	/* There is a special case:
@@ -2451,6 +2456,10 @@ static void drbd_conflict_submit_write(struct drbd_request *req)
 
 		if (conflicting_req->local_rq_state & RQ_POSTPONED) {
 			req->local_rq_state |= RQ_POSTPONED;
+			/* retry once the conflicting write leaves the tree */
+			set_bit(INTERVAL_POSTPONED_WAITERS, &conflict->flags);
+			set_bit(INTERVAL_WAIT_POSTPONED, &req->i.flags);
+			req->postponed_gen = drbd_retry_gen();
 
 			/*
 			 * Remove interval from tree to prevent req from being
