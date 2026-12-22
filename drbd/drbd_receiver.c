@@ -387,8 +387,11 @@ __drbd_alloc_pages(struct drbd_connection *connection, gfp_t gfp_mask, int order
 	if (throttle) {
 		unsigned int mxb = max_buffers(connection);
 
-		wait_event_interruptible_timeout(connection->pp_wait,
-				atomic_read(&connection->pp_in_use) < mxb, HZ / 10);
+		if (gfpflags_allow_blocking(gfp_mask))
+			wait_event_interruptible_timeout(connection->pp_wait,
+					atomic_read(&connection->pp_in_use) < mxb, HZ / 10);
+		else if (atomic_read(&connection->pp_in_use) >= mxb)
+			return NULL;
 	}
 
 	if (order == 0)
@@ -435,6 +438,8 @@ static struct page *alloc_pages_throttled(struct drbd_connection *connection, gf
  * congestion and, further, to a distributed deadlock during online-verify or
  * (checksum-based) resync, if the max-buffers, socket buffer sizes, and
  * resync-rate settings are mis-configured.
+ *
+ * Above max_buffers, a caller that may not block gets NULL.
  */
 struct page *drbd_alloc_pages(struct drbd_transport *transport, gfp_t gfp_mask, unsigned int size)
 {
@@ -460,7 +465,8 @@ EXPORT_SYMBOL(drbd_alloc_pages); /* for transports */
  * The caller uses *order to learn how large a region it actually got, so it can
  * fill its receive window with as few, as-large-as-possible regions.
  *
- * The same max_buffers throttle as __drbd_alloc_pages() applies.
+ * Above max_buffers this sleeps like __drbd_alloc_pages(), but regardless of
+ * @gfp_mask: without a region the peer cannot send, so do not fail here.
  *
  * Returns the head page (representing 1 << *order linear pages), or NULL.
  */
