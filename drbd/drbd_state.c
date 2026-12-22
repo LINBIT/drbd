@@ -6092,11 +6092,13 @@ check_primaries_distances(struct drbd_resource *resource)
 
 			if (!(common_server & NODE_MASK(node_id)))
 				continue;
-			connection = drbd_connection_by_node_id(resource, node_id);
-			if (!connection)
-				continue;
-
 			rcu_read_lock();
+			connection = drbd_connection_by_node_id(resource, node_id);
+			if (!connection) {
+				rcu_read_unlock();
+				continue;
+			}
+
 			nc = rcu_dereference(connection->transport.net_conf);
 			two_primaries = nc ? nc->two_primaries : false;
 			rcu_read_unlock();
