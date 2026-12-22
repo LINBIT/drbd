@@ -760,11 +760,12 @@ void _drbd_thread_stop(struct drbd_thread *thi, int restart, int wait)
  * drbd_calc_cpu_mask() - Generate CPU masks, spread over all CPUs
  * @cpu_mask:	result
  * @node:	NUMA node to choose the CPU from, or NUMA_NO_NODE for any
+ * @avoid_cpu:	do not choose a CPU on the core of this CPU if possible, or -1
  *
  * Forces all threads of a resource onto the same CPU. This is beneficial for
  * DRBD's performance. May be overwritten by user's configuration.
  */
-static void drbd_calc_cpu_mask(cpumask_var_t *cpu_mask, int node)
+static void drbd_calc_cpu_mask(cpumask_var_t *cpu_mask, int node, int avoid_cpu)
 {
 	unsigned int *resources_per_cpu, min_index = ~0;
 
@@ -779,13 +780,21 @@ static void drbd_calc_cpu_mask(cpumask_var_t *cpu_mask, int node)
 				resources_per_cpu[cpu]++;
 		}
 		rcu_read_unlock();
+retry:
 		for_each_online_cpu(cpu) {
 			if (node != NUMA_NO_NODE && cpu_to_node(cpu) != node)
+				continue;
+			if (avoid_cpu >= 0 &&
+			    cpumask_test_cpu(cpu, topology_sibling_cpumask(avoid_cpu)))
 				continue;
 			if (resources_per_cpu[cpu] < min) {
 				min = resources_per_cpu[cpu];
 				min_index = cpu;
 			}
+		}
+		if (min_index == ~0 && avoid_cpu >= 0) {
+			avoid_cpu = -1;
+			goto retry;
 		}
 		kfree(resources_per_cpu);
 	}
@@ -840,56 +849,81 @@ out:
 }
 
 /**
- * drbd_connection_established_set_cpu() - move the threads to the node of the NIC
- * @connection:	connection that just got established
+ * drbd_connection_established_set_cpu() - place the threads relative to the NIC
+ * @connection:	connection that just got established, or whose net_irq_cpu changed
  *
  * The CPU for the threads of a resource gets chosen when the resource is
  * created. Only once a path is established it is known which network device
- * carries the replication traffic. If the user did not configure a cpu-mask,
- * and no established path of the resource uses a device on the NUMA node of
- * the current CPU, move all threads of the resource to a CPU on the node of
- * that network device.
+ * carries the replication traffic, and only once data arrives it is known on
+ * which CPU the transport processes its completions.
+ *
+ * If the user did not configure a cpu-mask, move all threads of the resource
+ * to a CPU on the NUMA node of that network device, that is not on the core
+ * which processes the completions. A CPU on another node stays if one of the
+ * other established paths of the resource uses a device on that node.
  */
 void drbd_connection_established_set_cpu(struct drbd_connection *connection)
 {
 	struct drbd_resource *resource = connection->resource;
+	int irq_cpu = READ_ONCE(connection->net_irq_cpu);
 	struct drbd_connection *c;
 	cpumask_var_t new_cpu_mask;
 	int node = NUMA_NO_NODE;
 	struct drbd_path *path;
+	bool on_irq_core;
+	unsigned int cur;
 
-	if (nr_node_ids <= 1)
-		return;
-
-	rcu_read_lock();
-	list_for_each_entry_rcu(path, &connection->transport.paths, list) {
-		if (!test_bit(TR_ESTABLISHED, &path->flags))
-			continue;
-		node = drbd_path_numa_node(path);
-		if (node != NUMA_NO_NODE)
-			break;
+	if (irq_cpu >= 0 && cpu_online(irq_cpu)) {
+		node = cpu_to_node(irq_cpu);
+	} else {
+		irq_cpu = -1;
+		rcu_read_lock();
+		list_for_each_entry_rcu(path, &connection->transport.paths, list) {
+			if (!test_bit(TR_ESTABLISHED, &path->flags))
+				continue;
+			node = drbd_path_numa_node(path);
+			if (node != NUMA_NO_NODE)
+				break;
+		}
+		rcu_read_unlock();
+		if (node == NUMA_NO_NODE || !node_online(node))
+			return;
 	}
-	rcu_read_unlock();
-	if (node == NUMA_NO_NODE || !node_online(node))
-		return;
 
 	if (!zalloc_cpumask_var(&new_cpu_mask, GFP_KERNEL))
 		return;
 
 	mutex_lock(&resource->conf_update);
-	if (resource->res_opts.cpu_mask[0] != 0)
-		goto out;
-	if (cpumask_weight(resource->cpu_mask) != 1 ||
-	    drbd_resource_has_path_on_node(resource,
-				cpu_to_node(cpumask_first(resource->cpu_mask))))
+	if (resource->res_opts.cpu_mask[0] != 0 || cpumask_weight(resource->cpu_mask) != 1)
 		goto out;
 
-	drbd_calc_cpu_mask(&new_cpu_mask, node);
-	if (cpumask_weight(new_cpu_mask) != 1)
+	cur = cpumask_first(resource->cpu_mask);
+	on_irq_core = irq_cpu >= 0 &&
+		cpumask_test_cpu(cur, topology_sibling_cpumask(irq_cpu));
+	if (!on_irq_core && (cpu_to_node(cur) == node ||
+			     drbd_resource_has_path_on_node(resource, cpu_to_node(cur))))
 		goto out;
 
-	drbd_info(resource, "Moving threads to CPU %u on NUMA node %d of the network device\n",
-		  cpumask_first(new_cpu_mask), node);
+	/* Following the completions is bounded, to another core and to another
+	 * node alike: the completions of multiple paths may alternate between
+	 * CPUs.
+	 */
+	if (irq_cpu >= 0) {
+		if (connection->net_irq_cpu_moves >= DRBD_NET_IRQ_CPU_MAX_MOVES)
+			goto out;
+		WRITE_ONCE(connection->net_irq_cpu_moves, connection->net_irq_cpu_moves + 1);
+	}
+
+	drbd_calc_cpu_mask(&new_cpu_mask, node, irq_cpu);
+	if (cpumask_weight(new_cpu_mask) != 1 || cpumask_equal(new_cpu_mask, resource->cpu_mask))
+		goto out;
+
+	if (irq_cpu >= 0)
+		drbd_info(resource, "Moving threads to CPU %u, NUMA node %d, network completions on CPU %d\n",
+			  cpumask_first(new_cpu_mask), node, irq_cpu);
+	else
+		drbd_info(resource, "Moving threads to CPU %u, NUMA node %d of the network device\n",
+			  cpumask_first(new_cpu_mask), node);
 	cpumask_copy(resource->cpu_mask, new_cpu_mask);
 	resource->worker.reset_cpu_mask = 1;
 	rcu_read_lock();
@@ -921,7 +955,7 @@ void drbd_thread_current_set_cpu(struct drbd_thread *thi)
 	set_cpus_allowed_ptr(p, resource->cpu_mask);
 }
 #else
-static inline void drbd_calc_cpu_mask(cpumask_var_t *cpu_mask, int node) { }
+static inline void drbd_calc_cpu_mask(cpumask_var_t *cpu_mask, int node, int avoid_cpu) { }
 #endif
 
 static bool drbd_all_neighbor_secondary(struct drbd_device *device, u64 *authoritative_ptr)
@@ -4113,7 +4147,7 @@ int set_resource_options(struct drbd_resource *resource, struct drbd_res_opts *r
 		!cpumask_empty(resource->cpu_mask);
 	resource->res_opts = *res_opts;
 	if (cpumask_empty(new_cpu_mask) && !keep_cpu_mask)
-		drbd_calc_cpu_mask(&new_cpu_mask, NUMA_NO_NODE);
+		drbd_calc_cpu_mask(&new_cpu_mask, NUMA_NO_NODE, -1);
 	if (!keep_cpu_mask && !cpumask_equal(resource->cpu_mask, new_cpu_mask)) {
 		cpumask_copy(resource->cpu_mask, new_cpu_mask);
 		resource->worker.reset_cpu_mask = 1;
@@ -4290,6 +4324,8 @@ struct drbd_connection *drbd_create_connection(struct drbd_resource *resource,
 	INIT_LIST_HEAD(&connection->remove_net_list);
 	init_waitqueue_head(&connection->ee_wait);
 	init_waitqueue_head(&connection->pp_wait);
+
+	connection->net_irq_cpu = -1;
 
 	kref_init(&connection->kref);
 	kref_debug_init(&connection->kref_debug, &connection->kref, &kref_class_connection);

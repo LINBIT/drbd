@@ -1138,6 +1138,7 @@ enum connection_flag {
 			     * behind that walk.
 			     */
 	PING_TIMEOUT_ACTIVE,
+	NET_IRQ_CPU_CHANGED,	/* net_irq_cpu changed, reconsider the CPU of the threads */
 	CONN_PRE_110,		/* agreed on a protocol below 110: the only connection */
 	HANDSHAKE_DONE,		/* Features agreed, and the peer authenticated if configured. */
 };
@@ -1675,6 +1676,13 @@ struct drbd_connection {
 	} reconcile_decided;
 
 	unsigned int peer_node_id;
+
+	/* CPU on which the transport delivers control stream data in softirq
+	 * context, -1 while unknown; and how often the threads moved because
+	 * of it.
+	 */
+	int net_irq_cpu;
+	unsigned int net_irq_cpu_moves;
 
 	struct drbd_mutable_buffer reassemble_buffer;
 	struct { /* one meta packet: header and payload */
@@ -2291,6 +2299,11 @@ enum dds_flags {
 	DDSF_NO_IO_DRAIN = 16, /* local only: the caller is a receiver */
 };
 struct meta_data_on_disk_9;
+
+/* Give up when the transport keeps following us, e.g. with accelerated RFS,
+ * or when the completions of multiple paths alternate between CPUs.
+ */
+#define DRBD_NET_IRQ_CPU_MAX_MOVES 3
 
 int drbd_thread_start(struct drbd_thread *thi);
 void _drbd_thread_stop(struct drbd_thread *thi, int restart, int wait);

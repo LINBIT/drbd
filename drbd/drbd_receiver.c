@@ -1352,6 +1352,8 @@ start:
 	 * protocol version; until we know better. */
 	connection->agreed_pro_version = drbd_protocol_version_min;
 
+	WRITE_ONCE(connection->net_irq_cpu, -1);
+	clear_bit(NET_IRQ_CPU_CHANGED, &connection->flags);
 	err = drbd_transport_connect(connection);
 	if (err == -EAGAIN) {
 		enum drbd_conn_state cstate;
@@ -1397,6 +1399,7 @@ start:
 		goto abort;
 	}
 
+	connection->net_irq_cpu_moves = 0;
 	drbd_connection_established_set_cpu(connection);
 
 	connection->reassemble_buffer.avail = 0;
@@ -12623,6 +12626,9 @@ static void drbdd(struct drbd_connection *connection)
 	while (get_t_state(&connection->receiver) == RUNNING) {
 		struct data_cmd const *cmd;
 
+		if (unlikely(test_bit(NET_IRQ_CPU_CHANGED, &connection->flags)) &&
+		    test_and_clear_bit(NET_IRQ_CPU_CHANGED, &connection->flags))
+			drbd_connection_established_set_cpu(connection);
 		drbd_thread_current_set_cpu(&connection->receiver);
 		update_receiver_timing_details(connection, drbd_recv_header_maybe_unplug);
 		if (drbd_recv_header_maybe_unplug(connection, &pi))
@@ -15606,6 +15612,18 @@ void drbd_control_data_ready(struct drbd_transport *transport, struct drbd_const
 
 	if (connection->cstate[NOW] < C_TEAR_DOWN)
 		return;
+
+#ifdef CONFIG_SMP
+	/* The transport calls this where it processes its completions. Called
+	 * from process context it tells nothing, e.g. for a TCP socket backlog.
+	 * Once the moves are used up, the receiver has no use for it.
+	 */
+	if (in_serving_softirq() && connection->net_irq_cpu != raw_smp_processor_id() &&
+	    READ_ONCE(connection->net_irq_cpu_moves) < DRBD_NET_IRQ_CPU_MAX_MOVES) {
+		WRITE_ONCE(connection->net_irq_cpu, raw_smp_processor_id());
+		set_bit(NET_IRQ_CPU_CHANGED, &connection->flags);
+	}
+#endif
 
 	if (connection->reassemble_buffer.avail) {
 		err = process_previous_part(connection, pool);
