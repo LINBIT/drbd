@@ -565,7 +565,6 @@ static int resource_in_flight_summary_show(struct seq_file *m, void *pos)
 	struct drbd_resource *resource = m->private;
 	struct drbd_connection *connection;
 	struct drbd_transport *transport;
-	struct drbd_transport_stats transport_stats;
 	ktime_t now = ktime_get();
 	unsigned long jif = jiffies;
 
@@ -584,6 +583,7 @@ static int resource_in_flight_summary_show(struct seq_file *m, void *pos)
 	seq_puts(m, "peer\ttransport class\tunread receive buffer\tunacked send buffer\n");
 	rcu_read_lock();
 	for_each_connection_rcu(connection, resource) {
+		struct drbd_transport_stats transport_stats = {};
 		char *name;
 
 		transport = &connection->transport;
