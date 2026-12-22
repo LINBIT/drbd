@@ -3236,6 +3236,8 @@ static void decode_md_9(struct meta_data_on_disk_9 *on_disk, struct drbd_md *md)
 	md->node_id = be32_to_cpu(on_disk->node_id);
 	md->al_stripes = be32_to_cpu(on_disk->al_stripes);
 	md->al_stripe_size_4k = be32_to_cpu(on_disk->al_stripe_size_4k);
+	md->history_ordered = md->prev_features & DRBD_MDFF_HISTORY_ORDERED ?
+		min_t(u32, be32_to_cpu(on_disk->history_ordered), HISTORY_UUIDS) : 0;
 
 
 	for (i = 0; i < DRBD_NODE_ID_MAX; i++) {

@@ -2228,6 +2228,7 @@ void drbd_resync_finished(struct drbd_peer_device *peer_device,
 				for (i = 0; i < ARRAY_SIZE(peer_device->history_uuids); i++)
 					peer_device->history_uuids[i] =
 						drbd_history_uuid(device, i);
+				peer_device->history_ordered = device->ldev->md.history_ordered;
 
 				drbd_uuid_adopt_deferred(peer_device);
 			} else {

@@ -1741,6 +1741,7 @@ static int _drbd_send_uuids110(struct drbd_peer_device *peer_device, u64 uuid_fl
 
 	for (i = 0; i < HISTORY_UUIDS; i++)
 		p->other_uuids[pos++] = cpu_to_be64(drbd_history_uuid(device, i));
+	uuid_flags |= (u64)device->ldev->md.history_ordered << UUID_FLAG_HISTORY_ORDERED_SHIFT;
 	spin_unlock_irq(&device->ldev->md.uuid_lock);
 
 	p->bitmap_uuids_mask = cpu_to_be64(bitmap_uuids_mask);
@@ -5148,6 +5149,7 @@ void drbd_md_encode_9(struct drbd_device *device, struct meta_data_on_disk_9 *bu
 
 	buffer->al_stripes = cpu_to_be32(device->ldev->md.al_stripes);
 	buffer->al_stripe_size_4k = cpu_to_be32(device->ldev->md.al_stripe_size_4k);
+	buffer->history_ordered = cpu_to_be32(device->ldev->md.history_ordered);
 
 	buffer->cbt_bookmark.id = cpu_to_be64(device->ldev->md.cbt.id);
 	buffer->cbt_bookmark.bitmap_uuid = cpu_to_be64(device->ldev->md.cbt.bitmap_uuid);
@@ -5279,10 +5281,20 @@ void drbd_md_mark_dirty(struct drbd_device *device)
 		mod_timer(&device->md_sync_timer, jiffies + 5*HZ);
 }
 
-/* Returns whether it added an entry */
-bool _drbd_uuid_push_history(struct drbd_device *device, u64 val)
+static bool uuid_in_history(struct drbd_md *md, u64 uuid)
 {
-	struct drbd_md *md = &device->ldev->md;
+	int i;
+
+	uuid &= ~UUID_PRIMARY;
+	for (i = 0; uuid && i < ARRAY_SIZE(md->history_uuids); i++)
+		if (md->history_uuids[i] == uuid)
+			return true;
+	return false;
+}
+
+/* Insert val at position pos unless it is in the history already */
+static bool __insert_history(struct drbd_md *md, u64 val, int pos)
+{
 	int i;
 
 	if (val == UUID_JUST_CREATED || val == 0)
@@ -5290,18 +5302,56 @@ bool _drbd_uuid_push_history(struct drbd_device *device, u64 val)
 
 	val &= ~UUID_PRIMARY;
 
-	if (val == (md->current_uuid & ~UUID_PRIMARY))
+	if (val == (md->current_uuid & ~UUID_PRIMARY) || uuid_in_history(md, val))
 		return false;
 
-	for (i = 0; i < ARRAY_SIZE(md->history_uuids); i++) {
-		if (md->history_uuids[i] == val)
-			return false;
-	}
+	if (pos >= ARRAY_SIZE(md->history_uuids))
+		return false;
 
-	for (i = ARRAY_SIZE(md->history_uuids) - 1; i > 0; i--)
+	for (i = ARRAY_SIZE(md->history_uuids) - 1; i > pos; i--)
 		md->history_uuids[i] = md->history_uuids[i - 1];
-	md->history_uuids[i] = val;
+	md->history_uuids[pos] = val;
 	return true;
+}
+
+static bool __push_history(struct drbd_md *md, u64 val)
+{
+	return __insert_history(md, val, 0);
+}
+
+/* For a UUID that is not a current UUID this node left: keep it findable,
+ * behind the ordered entries; with all entries ordered, there is no room.
+ */
+static void inject_history(struct drbd_md *md, u64 val)
+{
+	__insert_history(md, val, md->history_ordered);
+}
+
+/* An entry added at the front other than the current UUID this node just
+ * left is out of order.
+ */
+static void _drbd_uuid_push_history(struct drbd_device *device, u64 val)
+{
+	struct drbd_md *md = &device->ldev->md;
+
+	if (__push_history(md, val))
+		md->history_ordered = 0;
+}
+
+/* Push the current UUID this node just left. Returns whether it added an entry. */
+static bool retire_to_history(struct drbd_md *md, u64 old)
+{
+	bool pushed;
+
+	if (old == UUID_JUST_CREATED || (old & ~UUID_PRIMARY) == 0 ||
+	    (old & ~UUID_PRIMARY) == (md->current_uuid & ~UUID_PRIMARY))
+		return false;
+
+	pushed = __push_history(md, old);
+	/* An entry that exists keeps its position, and that is not the newest */
+	md->history_ordered = pushed ?
+		min_t(u32, md->history_ordered + 1, ARRAY_SIZE(md->history_uuids)) : 0;
+	return pushed;
 }
 
 static u64 drbd_uuid_drop_newest_history(struct drbd_md *md)
@@ -5313,6 +5363,7 @@ static u64 drbd_uuid_drop_newest_history(struct drbd_md *md)
 	for (i = 0; i < ARRAY_SIZE(md->history_uuids) - 1; i++)
 		md->history_uuids[i] = md->history_uuids[i + 1];
 	md->history_uuids[i] = 0;
+	md->history_ordered = 0;
 
 	return first_history_uuid;
 }
@@ -5352,7 +5403,8 @@ static void retire_current_uuid(struct drbd_md *md, u64 val)
 	md->retired_uuids[md->retired_count++] = old;
 }
 
-static void __drbd_uuid_set_current(struct drbd_device *device, u64 val)
+/* For a caller that may return to an older UUID and sets the count itself */
+static void __drbd_uuid_set_current_unchecked(struct drbd_device *device, u64 val)
 {
 	retire_current_uuid(&device->ldev->md, val);
 	drbd_md_mark_dirty(device);
@@ -5363,6 +5415,24 @@ static void __drbd_uuid_set_current(struct drbd_device *device, u64 val)
 
 	device->ldev->md.current_uuid = val;
 	drbd_uuid_set_exposed(device, val, false);
+}
+
+static void __drbd_uuid_set_current(struct drbd_device *device, u64 val)
+{
+	/* Only a resync end returns to an older UUID, and it recomputes the count */
+	if (!expect(device, !uuid_in_history(&device->ldev->md, val)))
+		device->ldev->md.history_ordered = 0;
+	__drbd_uuid_set_current_unchecked(device, val);
+}
+
+/* A peer can announce a UUID this node has left already: not an assertion,
+ * but the history is then no longer in retirement order
+ */
+static void __drbd_uuid_set_announced(struct drbd_device *device, u64 val)
+{
+	if (uuid_in_history(&device->ldev->md, val))
+		device->ldev->md.history_ordered = 0;
+	__drbd_uuid_set_current_unchecked(device, val);
 }
 
 /* Assign a peer's bitmap UUID, with its dagtag and MDF_PEER_DIVERGENCE_BITMAP.
@@ -5470,13 +5540,9 @@ void drbd_uuid_set_bitmap(struct drbd_peer_device *peer_device, u64 uuid)
 {
 	struct drbd_device *device = peer_device->device;
 	unsigned long flags;
-	u64 previous_uuid;
 
 	spin_lock_irqsave(&device->ldev->md.uuid_lock, flags);
-	previous_uuid = drbd_bitmap_uuid(peer_device);
 	__drbd_uuid_set_bitmap(peer_device, uuid);
-	if (previous_uuid)
-		_drbd_uuid_push_history(device, previous_uuid);
 	spin_unlock_irqrestore(&device->ldev->md.uuid_lock, flags);
 }
 
@@ -5646,6 +5712,7 @@ static enum drbd_mint_outcome __new_current_uuid_prepare(struct drbd_device *dev
 {
 	u64 got_new_bitmap_uuid, val, old_current_uuid;
 	bool day0, pushed;
+	u32 history_ordered;
 	int err;
 
 	spin_lock_irq(&device->ldev->md.uuid_lock);
@@ -5665,8 +5732,9 @@ static enum drbd_mint_outcome __new_current_uuid_prepare(struct drbd_device *dev
 
 	old_current_uuid = device->ldev->md.current_uuid;
 	val = get_random_u64();
+	history_ordered = device->ldev->md.history_ordered;
 	__drbd_uuid_set_current(device, val);
-	pushed = _drbd_uuid_push_history(device, old_current_uuid);
+	pushed = retire_to_history(&device->ldev->md, old_current_uuid);
 	spin_unlock_irq(&device->ldev->md.uuid_lock);
 
 	/* get it to stable storage _now_ */
@@ -5675,7 +5743,8 @@ static enum drbd_mint_outcome __new_current_uuid_prepare(struct drbd_device *dev
 		spin_lock_irq(&device->ldev->md.uuid_lock);
 		if (pushed)
 			drbd_uuid_drop_newest_history(&device->ldev->md);
-		__drbd_uuid_set_current(device, old_current_uuid);
+		__drbd_uuid_set_current_unchecked(device, old_current_uuid);
+		device->ldev->md.history_ordered = history_ordered;
 		spin_unlock_irq(&device->ldev->md.uuid_lock);
 		return MINT_FAILED;
 	}
@@ -6107,10 +6176,15 @@ void drbd_uuid_new_current_by_user(struct drbd_device *device)
 	int node_id;
 
 	down_write(&device->uuid_sem);
+	spin_lock_irq(&device->ldev->md.uuid_lock);
 	for_each_peer_device(peer_device, device) {
-		drbd_uuid_set_bitmap(peer_device, 0); /* Rotate UI_BITMAP to History 1, etc... */
+		u64 bm_uuid = drbd_bitmap_uuid(peer_device);
+
+		__drbd_uuid_set_bitmap(peer_device, 0);
+		inject_history(&device->ldev->md, bm_uuid);
 		peer_mask |= NODE_MASK(peer_device->node_id);
 	}
+	spin_unlock_irq(&device->ldev->md.uuid_lock);
 
 	/* rotate_current_into_bitmap()'s second loop skips peer_md entries
 	 * whose bitmap_uuid is non-zero but does not match prev_c_uuid (the
@@ -6121,9 +6195,9 @@ void drbd_uuid_new_current_by_user(struct drbd_device *device)
 	 * a resync the peer actually needs.
 	 *
 	 * For every node_id that is not a currently configured peer (and
-	 * therefore not already handled by drbd_uuid_set_bitmap() above),
-	 * apply the same treatment: push the old UUID to history so that
-	 * reconnect handshakes can still find it, and zero the slot.  With
+	 * therefore not already handled by the loop above), apply the same
+	 * treatment: keep the old UUID in the history so that reconnect
+	 * handshakes can still find it, and zero the slot.  With
 	 * bitmap_uuid == 0 the second loop in rotate_current_into_bitmap()
 	 * treats the entry as fresh and advances it to prev_c_uuid together
 	 * with all other absent peers.
@@ -6142,7 +6216,7 @@ void drbd_uuid_new_current_by_user(struct drbd_device *device)
 			continue;
 		drbd_set_peer_bitmap_uuid(pm, 0, 0);
 		drbd_md_mark_dirty(device);
-		_drbd_uuid_push_history(device, bm_uuid);
+		inject_history(&device->ldev->md, bm_uuid);
 	}
 	spin_unlock_irq(&device->ldev->md.uuid_lock);
 
@@ -6252,7 +6326,10 @@ void drbd_uuid_received_new_current(struct drbd_peer_device *from_pd, u64 val,
 		/* Setting bitmap to the (new) current-UUID, means, at this moment
 		   we know that we are at the same data as this not connected peer. */
 
-		__drbd_uuid_set_current(device, val);
+		if (uuid_in_history(&device->ldev->md, val))
+			drbd_warn(from_pd, "new current UUID %016llX is in the history already\n",
+				  val);
+		__drbd_uuid_set_announced(device, val);
 
 		/* Even when the old current UUID was not used as any bitmap
 		 * UUID, we still add it to the history. This is relevant, in
@@ -6261,7 +6338,7 @@ void drbd_uuid_received_new_current(struct drbd_peer_device *from_pd, u64 val,
 		 * received the new current UUID. If we do not add the current
 		 * UUID to the history, we will end up with a spurious
 		 * unrelated data or split-brain decision. */
-		_drbd_uuid_push_history(device, old_current);
+		retire_to_history(&device->ldev->md, old_current);
 	}
 
 	spin_unlock_irq(&device->ldev->md.uuid_lock);
@@ -6412,23 +6489,35 @@ void drbd_uuid_resync_starting_source(struct drbd_peer_device *peer_device)
 u64 drbd_uuid_resync_finished(struct drbd_peer_device *peer_device)
 {
 	struct drbd_device *device = peer_device->device;
+	struct drbd_md *md = &device->ldev->md;
 	unsigned long flags;
 	int i;
 	u64 ss_nz_bm; /* sync_source has non zero bitmap for. expressed as nodemask */
 	u64 pwcu; /* peers with current uuid */
 	u64 behind, in_sync;
+	u64 old_current;
 	u64 newer;
 
 	spin_lock_irqsave(&device->ldev->md.uuid_lock, flags);
+	old_current = drbd_current_uuid(device);
+	/* First, so that our previous current UUID can take its place in the history */
+	__drbd_uuid_set_current_unchecked(device, peer_device->current_uuid);
+
 	/* Inherit the history of the sync source; push oldest first to keep its order */
 	for (i = ARRAY_SIZE(peer_device->history_uuids) - 1; i >= 0; i--)
 		_drbd_uuid_push_history(device, peer_device->history_uuids[i] & ~UUID_PRIMARY);
 
-	// Inherit history in bitmap UUIDs from the sync source
+	/* The entries that sit where the sync source has them, as far as it vouches */
+	for (i = 0; i < peer_device->history_ordered; i++)
+		if (!md->history_uuids[i] ||
+		    md->history_uuids[i] != (peer_device->history_uuids[i] & ~UUID_PRIMARY))
+			break;
+	md->history_ordered = i;
+
+	/* The bitmap UUIDs of the sync source: findable, but not ordered */
 	for (i = 0; i < DRBD_PEERS_MAX; i++)
 		if (peer_device->bitmap_uuids[i] != -1)
-			_drbd_uuid_push_history(device,
-					peer_device->bitmap_uuids[i] & ~UUID_PRIMARY);
+			inject_history(md, peer_device->bitmap_uuids[i]);
 
 	ss_nz_bm = __test_bitmap_slots_of_peer(peer_device);
 	pwcu = peers_with_current_uuid(device, peer_device->current_uuid);
@@ -6439,10 +6528,9 @@ u64 drbd_uuid_resync_finished(struct drbd_peer_device *peer_device)
 	 */
 	behind = ss_nz_bm & ~pwcu;
 	in_sync = behind & ~__test_bitmap_slots(device);
-	newer = __set_bitmap_slots(device, drbd_current_uuid(device), in_sync);
+	newer = __set_bitmap_slots(device, old_current, in_sync);
 	newer |= __set_bitmap_slots(device, peer_device->rs_start_uuid, behind & ~in_sync);
 	__set_bitmap_slots(device, 0, ~ss_nz_bm | pwcu);
-	__drbd_uuid_set_current(device, peer_device->current_uuid);
 	spin_unlock_irqrestore(&device->ldev->md.uuid_lock, flags);
 
 	return newer;
@@ -6494,8 +6582,8 @@ void drbd_uuid_adopt_deferred(struct drbd_peer_device *peer_device)
 		 */
 		weak = peer_device->deferred_weak_nodes & ~NODE_MASK(peer_device->node_id);
 		__set_bitmap_slots(device, old_current, weak & ~__test_bitmap_slots(device));
-		__drbd_uuid_set_current(device, val);
-		_drbd_uuid_push_history(device, old_current);
+		__drbd_uuid_set_announced(device, val);
+		retire_to_history(&device->ldev->md, old_current);
 	}
 	spin_unlock_irqrestore(&device->ldev->md.uuid_lock, flags);
 
@@ -6590,7 +6678,6 @@ static int copy_bitmap(struct drbd_peer_device *receiving_pd, int from_id, int t
 	to_index = peer_md[to_id].bitmap_index;
 	drbd_set_peer_bitmap_uuid(&peer_md[to_id], peer_md[from_id].bitmap_uuid,
 			     peer_md[from_id].bitmap_dagtag);
-	_drbd_uuid_push_history(device, previous_bitmap_uuid);
 
 	/* Pretending that the updated UUID was sent is a hack.
 	   Unfortunately Necessary to not interrupt the handshake */
