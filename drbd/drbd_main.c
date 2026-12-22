@@ -6899,13 +6899,18 @@ int drbd_uuid_detect_finished_resyncs(struct drbd_peer_device *peer_device)
 	bool write_bm = false;
 	bool filled = false;
 	bool advanced = false;
-	bool current_equal;
+	bool current_equal, resolved_only;
 	int node_id, ret;
 	int err = 0;
 
 	current_equal = peer_current_uuid == (drbd_resolved_uuid(peer_device, NULL) & ~UUID_PRIMARY) &&
 		!(peer_device->uuid_flags & UUID_FLAG_SYNC_TARGET) &&
 		!(peer_device->comm_uuid_flags & UUID_FLAG_SYNC_TARGET);
+	/* Equal only through the UUID a running resync brings us to: the slots of
+	 * other nodes hold what it changes; drbd_uuid_resync_finished() sets them
+	 */
+	resolved_only = current_equal &&
+		peer_current_uuid != (drbd_current_uuid(device) & ~UUID_PRIMARY);
 
 	spin_lock_irq(&device->ldev->md.uuid_lock);
 
@@ -6962,7 +6967,10 @@ int drbd_uuid_detect_finished_resyncs(struct drbd_peer_device *peer_device)
 		if (peer_device->bitmap_uuids[node_id] == 0 && peer_md[node_id].bitmap_uuid != 0) {
 			int from_node_id;
 
-			if (current_equal) {
+			if (resolved_only && node_id != peer_device->node_id) {
+				drbd_info(peer_device, "Keeping bitmap for node %d until the resync ends\n",
+					  node_id);
+			} else if (current_equal) {
 				bool drained = false;
 
 				if (node_id != peer_device->node_id &&
