@@ -14468,6 +14468,7 @@ static int got_twopc_reply(struct drbd_connection *connection, struct packet_inf
 	struct drbd_resource *resource = connection->resource;
 	struct p_twopc_reply reply = {};
 	struct p_twopc_reply *p = &reply;
+	int i;
 
 	memcpy(p, pi->data, min_t(unsigned int, pi->size, sizeof(*p)));
 
@@ -14477,6 +14478,9 @@ static int got_twopc_reply(struct drbd_connection *connection, struct packet_inf
 		dynamic_drbd_dbg(connection, "Got a %s reply for state change %u\n",
 			   drbd_packet_name(pi->cmd),
 			   resource->twopc_reply.tid);
+
+		for (i = 0; i < TWOPC_OR_MERGED_WORDS; i++)
+			resource->twopc_reply.or_merged[i] |= p->or_merged[i];
 
 		if (pi->cmd == P_TWOPC_YES) {
 			struct drbd_peer_device *peer_device;

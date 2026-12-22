@@ -1173,6 +1173,13 @@ enum resource_flag {
 
 enum which_state { NOW, OLD = NOW, NEW };
 
+#define TWOPC_OR_MERGED_WORDS ARRAY_SIZE(((struct p_twopc_reply *)0)->or_merged)
+
+static inline u64 twopc_or_merged(const __be64 *or_merged, int word)
+{
+	return be64_to_cpu(or_merged[word]);
+}
+
 enum twopc_type {
 	TWOPC_STATE_CHANGE,
 	TWOPC_RESIZE,
@@ -1199,6 +1206,8 @@ struct twopc_reply {
 			u64 common_reachable_nodes;
 		};
 	};
+	/* in wire byte order, see struct p_twopc_reply */
+	__be64 or_merged[TWOPC_OR_MERGED_WORDS];
 	unsigned int is_disconnect:1;
 	unsigned int is_connect:1;
 	unsigned int is_aborted:1;
