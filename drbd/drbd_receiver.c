@@ -275,7 +275,7 @@ static void cleanup_unacked_peer_requests(struct drbd_connection *connection, bo
 static void cleanup_peer_ack_list(struct drbd_connection *connection);
 static u64 node_ids_to_bitmap(struct drbd_device *device, u64 node_ids);
 static void process_twopc(struct drbd_connection *, struct twopc_reply *, struct packet_info *,
-			  const struct p_twopc_request *, unsigned long);
+			  const struct p_twopc_request *, unsigned int, unsigned long);
 static int drbd_resync(struct drbd_peer_device *, enum resync_reason);
 static void drbd_unplug_all_devices(struct drbd_connection *connection);
 static int decode_header(struct drbd_connection *, const void *, struct packet_info *);
@@ -10149,12 +10149,13 @@ static int receive_twopc(struct drbd_connection *connection, struct packet_info 
 	if (pi->cmd == P_TWOPC_PREPARE)
 		clear_bit(TWOPC_RECV_SIZES_ERR, &resource->flags);
 
-	process_twopc(connection, &reply, pi, p, jiffies);
+	process_twopc(connection, &reply, pi, p, ext_len, jiffies);
 
 	return 0;
 }
 
-static void nested_twopc_abort(struct drbd_resource *resource, struct twopc_request *request)
+static void nested_twopc_abort(struct drbd_resource *resource, struct twopc_request *request,
+			       const u8 *fwd, unsigned int fwd_size)
 {
 	struct drbd_connection *connection;
 	u64 nodes_to_reach, reach_immediately, im;
@@ -10170,7 +10171,8 @@ static void nested_twopc_abort(struct drbd_resource *resource, struct twopc_requ
 		u64 mask = NODE_MASK(connection->peer_node_id);
 
 		if (reach_immediately & mask)
-			conn_send_twopc_request(connection, request, &resource->twopc);
+			conn_send_twopc_request(connection, request, &resource->twopc,
+						fwd, fwd_size);
 	}
 }
 
@@ -10338,6 +10340,7 @@ static void process_twopc(struct drbd_connection *connection,
 			 struct twopc_reply *reply,
 			 struct packet_info *pi,
 			 const struct p_twopc_request *p,
+			 unsigned int ext_len,
 			 unsigned long receive_jif)
 {
 	struct drbd_connection *affected_connection = connection;
@@ -10441,7 +10444,9 @@ retry:
 	} else if (pi->cmd == P_TWOPC_ABORT) {
 		/* crc_rc != CRC_MATCH */
 		write_unlock_irq(&resource->state_rwlock);
-		nested_twopc_abort(resource, &request);
+		/* not the transaction of resource->twopc, forward what arrived */
+		nested_twopc_abort(resource, &request, (const u8 *)p,
+				   TWOPC_REQUEST_V2_SIZE + ext_len);
 		return;
 	} else {
 		write_unlock_irq(&resource->state_rwlock);
@@ -10711,7 +10716,8 @@ match:
 			drbd_send_twopc_reply(connection, P_TWOPC_RETRY, reply);
 		} else {
 			resource->twopc_reply.state_change_failed = rv < SS_SUCCESS;
-			nested_twopc_request(resource, &request);
+			nested_twopc_request(resource, &request, (const u8 *)p,
+					     TWOPC_REQUEST_V2_SIZE + ext_len);
 		}
 	} else {
 		if (flags & CS_PREPARED) {
@@ -10722,7 +10728,8 @@ match:
 			timer_delete(&resource->twopc_timer);
 		}
 
-		nested_twopc_request(resource, &request);
+		nested_twopc_request(resource, &request, (const u8 *)p,
+				     TWOPC_REQUEST_V2_SIZE + ext_len);
 
 		if (resource->twopc.type == TWOPC_RESIZE && flags & CS_PREPARED &&
 		    !(flags & CS_ABORT)) {
@@ -13392,17 +13399,16 @@ static void cleanup_remote_state_change(struct drbd_connection *connection)
 			timer_delete(&resource->twopc_timer);
 			__clear_remote_state_change(resource);
 		} else {
-			enum alt_rv alt_rv = abort_local_transaction(connection, 0);
-
-			if (alt_rv != ALT_LOCKED)
-				return;
+			if (abort_local_transaction(connection, 0) == ALT_LOCKED)
+				write_unlock_irq(&resource->state_rwlock);
+			return;
 		}
 	}
 	write_unlock_irq(&resource->state_rwlock);
 
 	/* for a local transaction, change_cluster_wide_state() sends the P_TWOPC_ABORTs */
-	if (remote)
-		nested_twopc_abort(resource, &request);
+	if (remote) /* this abort is our own and carries no appended fields */
+		nested_twopc_abort(resource, &request, NULL, 0);
 }
 
 /* Before cleanup_unacked_peer_requests() marks the lost primary's writes */

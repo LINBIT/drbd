@@ -5896,7 +5896,7 @@ change_peer_state(struct drbd_connection *connection, int vnr,
 
 static enum drbd_state_rv
 __cluster_wide_request(struct drbd_resource *resource, struct twopc_request *request,
-		       u64 reach_immediately)
+		       u64 reach_immediately, const u8 *fwd, unsigned int fwd_size)
 {
 	enum drbd_packet cmd = request->cmd;
 	struct drbd_connection *connection;
@@ -5921,7 +5921,7 @@ __cluster_wide_request(struct drbd_resource *resource, struct twopc_request *req
 		else
 			continue;
 
-		err = conn_send_twopc_request(connection, request, &resource->twopc);
+		err = conn_send_twopc_request(connection, request, &resource->twopc, fwd, fwd_size);
 		if (err) {
 			clear_bit(TWOPC_PREPARED, &connection->flags);
 			wake_up(&resource->work.q_wait);
@@ -6246,7 +6246,7 @@ static void twopc_phase2(struct drbd_resource *resource,
 		/* The peer will not learn the verdict, and nothing else has
 		 * told the state machine that this connection is gone.
 		 */
-		if (conn_send_twopc_request(connection, request, twopc))
+		if (conn_send_twopc_request(connection, request, twopc, NULL, 0))
 			change_cstate(connection, C_NETWORK_FAILURE, CS_HARD);
 	}
 }
@@ -6499,7 +6499,7 @@ retry:
 
 	D_ASSERT(resource, !test_bit(TWOPC_WORK_PENDING, &resource->flags));
 	begin_remote_state_change(resource, &irq_flags);
-	rv = __cluster_wide_request(resource, &request, reach_immediately);
+	rv = __cluster_wide_request(resource, &request, reach_immediately, NULL, 0);
 
 	/* Some peers may have accepted the P_TWOPC_PREPARE even if the change
 	 * as a whole fails below; remember so that we abort it on them.
@@ -6816,7 +6816,7 @@ retry:
 		  (unsigned long long)local_max_size >> 1,
 		  (unsigned long long)new_user_size >> 1);
 
-	rv = __cluster_wide_request(resource, &request, reach_immediately);
+	rv = __cluster_wide_request(resource, &request, reach_immediately, NULL, 0);
 
 	have_peers = rv == SS_CW_SUCCESS;
 	if (have_peers) {
@@ -7051,7 +7051,8 @@ void drbd_maybe_cluster_wide_reply(struct drbd_resource *resource)
 }
 
 enum drbd_state_rv
-nested_twopc_request(struct drbd_resource *resource, struct twopc_request *request)
+nested_twopc_request(struct drbd_resource *resource, struct twopc_request *request,
+		     const u8 *fwd, unsigned int fwd_size)
 {
 	u64 nodes_to_reach, reach_immediately;
 	enum drbd_packet cmd = request->cmd;
@@ -7065,7 +7066,7 @@ nested_twopc_request(struct drbd_resource *resource, struct twopc_request *reque
 	request->nodes_to_reach = nodes_to_reach;
 	write_unlock_irq(&resource->state_rwlock);
 
-	rv = __cluster_wide_request(resource, request, reach_immediately);
+	rv = __cluster_wide_request(resource, request, reach_immediately, fwd, fwd_size);
 	have_peers = rv == SS_CW_SUCCESS;
 	if (cmd == P_TWOPC_PREPARE || cmd == P_TWOPC_PREP_RSZ) {
 		write_lock_irq(&resource->state_rwlock);
