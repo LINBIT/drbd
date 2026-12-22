@@ -297,6 +297,7 @@ static u64 up_to_date_nodes(struct drbd_device *device, bool op_is_fence)
 		struct drbd_peer_md *peer_md = device->ldev->md.peers;
 		int node_id;
 
+		rcu_read_lock();
 		for (node_id = 0; node_id < DRBD_NODE_ID_MAX; node_id++) {
 			struct drbd_peer_device *peer_device;
 
@@ -310,6 +311,7 @@ static u64 up_to_date_nodes(struct drbd_device *device, bool op_is_fence)
 			     peer_md[node_id].bitmap_uuid == 0))
 				mask |= NODE_MASK(node_id);
 		}
+		rcu_read_unlock();
 	} else {
 		mask = 0;
 	}
@@ -2426,6 +2428,7 @@ static struct drbd_connection *the_only_peer_with_disk(struct drbd_device *devic
 		if (peer_disks > 1)
 			return NULL;
 
+		rcu_read_lock();
 		peer_device = peer_device_by_node_id(device, node_id);
 		if (peer_device) {
 			enum drbd_disk_state pdsk = peer_device->disk_state[which];
@@ -2433,6 +2436,7 @@ static struct drbd_connection *the_only_peer_with_disk(struct drbd_device *devic
 			if (pdsk >= D_INCONSISTENT && pdsk != D_UNKNOWN)
 				connection = peer_device->connection;
 		}
+		rcu_read_unlock();
 	}
 	return connection;
 }

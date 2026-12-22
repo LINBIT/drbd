@@ -1888,7 +1888,7 @@ void drbd_ping_peer(struct drbd_connection *connection)
 	change_cstate(connection, C_NETWORK_FAILURE, CS_HARD);
 }
 
-/* caller needs to hold rcu_read_lock, state_rwlock, adm_mutex or conf_update */
+/* caller needs to hold rcu_read_lock or state_rwlock */
 struct drbd_peer_device *peer_device_by_node_id(struct drbd_device *device, int node_id)
 {
 	struct drbd_peer_device *peer_device;
