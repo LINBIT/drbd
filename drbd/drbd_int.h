@@ -2419,7 +2419,7 @@ void __drbd_uuid_set_bitmap(struct drbd_peer_device *peer_device, u64 val);
 void _drbd_uuid_set_bitmap(struct drbd_peer_device *peer_device, u64 val);
 void _drbd_uuid_set_current(struct drbd_device *device, u64 val);
 enum drbd_mint_outcome drbd_uuid_new_current(struct drbd_device *device, bool forced);
-void drbd_uuid_new_current_by_user(struct drbd_device *device);
+void drbd_uuid_new_current_by_user(struct drbd_device *device, bool clear_bm);
 bool drbd_sent_bitmap_slots_changed(struct drbd_peer_device *peer_device);
 u64 _drbd_uuid_pull_history(struct drbd_peer_device *peer_device);
 void drbd_set_peer_bitmap_uuid(struct drbd_peer_md *peer_md, u64 bitmap_uuid, u64 dagtag);

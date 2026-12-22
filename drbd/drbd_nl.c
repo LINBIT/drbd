@@ -7872,7 +7872,8 @@ int drbd_adm_new_c_uuid(struct drbd_adm_ctx *adm_ctx)
 	}
 
 	/* gen-rotate reason: OTHER (admin new-current-uuid) */
-	drbd_uuid_new_current_by_user(device); /* New current, previous to UI_BITMAP */
+	/* New current, previous to UI_BITMAP */
+	drbd_uuid_new_current_by_user(device, args.clear_bm);
 
 	if (args.force_resync) {
 		unsigned long irq_flags;
