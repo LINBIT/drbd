@@ -2055,7 +2055,7 @@ int conn_send_twopc_request(struct drbd_connection *connection, struct twopc_req
 			 drbd_packet_name(request->cmd),
 			 request->tid);
 
-	p = conn_prepare_command(connection, sizeof(*p), DATA_STREAM);
+	p = conn_prepare_command(connection, TWOPC_REQUEST_V2_SIZE, DATA_STREAM);
 	if (!p)
 		return -EIO;
 	/* Not every variant fills the trailing union (P_TWOPC_PREP_RSZ). */
@@ -2121,7 +2121,7 @@ void drbd_send_twopc_reply(struct drbd_connection *connection,
 {
 	struct p_twopc_reply *p;
 
-	p = conn_prepare_command(connection, sizeof(*p), CONTROL_STREAM);
+	p = conn_prepare_command(connection, TWOPC_REPLY_V2_SIZE, CONTROL_STREAM);
 	if (p) {
 		p->tid = cpu_to_be32(reply->tid);
 		p->initiator_node_id = cpu_to_be32(reply->initiator_node_id);

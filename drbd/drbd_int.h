@@ -1701,9 +1701,16 @@ struct drbd_connection {
 			struct p_peer_ack peer_ack;
 			struct p_peer_block_desc peer_block_desc;
 			struct p_twopc_reply twopc_reply;
+			u8 twopc_reply_max[DRBD_TWOPC_MAX_SIZE];
 			struct p_flush_forward flush_forward;
 		} payload;
 	} reassemble_buffer_bytes;
+
+	/* the two-phase-commit request being processed by the receiver thread */
+	union {
+		struct p_twopc_request p;
+		u8 bytes[DRBD_TWOPC_MAX_SIZE];
+	} twopc_request_buf;
 
 	/* Used when a network namespace is removed to track all connections
 	 * that need disconnecting. */

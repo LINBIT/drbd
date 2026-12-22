@@ -274,7 +274,8 @@ static int e_end_block(struct drbd_work *, int);
 static void cleanup_unacked_peer_requests(struct drbd_connection *connection, bool completed_only);
 static void cleanup_peer_ack_list(struct drbd_connection *connection);
 static u64 node_ids_to_bitmap(struct drbd_device *device, u64 node_ids);
-static void process_twopc(struct drbd_connection *, struct twopc_reply *, struct packet_info *, unsigned long);
+static void process_twopc(struct drbd_connection *, struct twopc_reply *, struct packet_info *,
+			  const struct p_twopc_request *, unsigned long);
 static int drbd_resync(struct drbd_peer_device *, enum resync_reason);
 static void drbd_unplug_all_devices(struct drbd_connection *connection);
 static int decode_header(struct drbd_connection *, const void *, struct packet_info *);
@@ -10081,11 +10082,50 @@ static enum alt_rv abort_local_transaction(struct drbd_connection *connection, u
 	return rv;
 }
 
+/*
+ * drbdd() has received the first TWOPC_REQUEST_V2_SIZE bytes. Receive the
+ * rest into connection->twopc_request_buf and return its length.
+ */
+static int recv_twopc_request(struct drbd_connection *connection, struct packet_info *pi)
+{
+	u8 *buf = connection->twopc_request_buf.bytes;
+	unsigned int ext_len = pi->size;
+	void *ext;
+	int err;
+
+	BUILD_BUG_ON(sizeof(struct p_twopc_request) < TWOPC_REQUEST_V2_SIZE ||
+		     sizeof(struct p_twopc_request) > DRBD_TWOPC_MAX_SIZE ||
+		     sizeof(struct p_twopc_reply) < TWOPC_REPLY_V2_SIZE ||
+		     sizeof(struct p_twopc_reply) > DRBD_TWOPC_MAX_SIZE);
+	if ((ext_len && !(connection->agreed_features & DRBD_FF_2PC_V3)) ||
+	    ext_len > DRBD_TWOPC_MAX_SIZE - TWOPC_REQUEST_V2_SIZE) {
+		drbd_err(connection, "%s: unexpected packet size %u\n",
+			 drbd_packet_name(pi->cmd), TWOPC_REQUEST_V2_SIZE + ext_len);
+		return -EINVAL;
+	}
+
+	/* copy first: the next receive may reuse the buffer behind pi->data */
+	memcpy(buf, pi->data, TWOPC_REQUEST_V2_SIZE);
+	memset(buf + TWOPC_REQUEST_V2_SIZE, 0, DRBD_TWOPC_MAX_SIZE - TWOPC_REQUEST_V2_SIZE);
+	if (ext_len) {
+		err = drbd_recv_all_warn(connection, &ext, ext_len);
+		if (err)
+			return err;
+		memcpy(buf + TWOPC_REQUEST_V2_SIZE, ext, ext_len);
+	}
+	return ext_len;
+}
+
 static int receive_twopc(struct drbd_connection *connection, struct packet_info *pi)
 {
 	struct drbd_resource *resource = connection->resource;
-	struct p_twopc_request *p = pi->data;
+	const struct p_twopc_request *p = &connection->twopc_request_buf.p;
 	struct twopc_reply reply = {0};
+	int ext_len;
+
+	ext_len = recv_twopc_request(connection, pi);
+	if (ext_len < 0)
+		return ext_len;
 
 	reply.vnr = pi->vnr;
 	reply.tid = be32_to_cpu(p->tid);
@@ -10109,7 +10149,7 @@ static int receive_twopc(struct drbd_connection *connection, struct packet_info 
 	if (pi->cmd == P_TWOPC_PREPARE)
 		clear_bit(TWOPC_RECV_SIZES_ERR, &resource->flags);
 
-	process_twopc(connection, &reply, pi, jiffies);
+	process_twopc(connection, &reply, pi, p, jiffies);
 
 	return 0;
 }
@@ -10297,12 +10337,12 @@ static bool any_neighbor_quorate(struct drbd_resource *resource)
 static void process_twopc(struct drbd_connection *connection,
 			 struct twopc_reply *reply,
 			 struct packet_info *pi,
+			 const struct p_twopc_request *p,
 			 unsigned long receive_jif)
 {
 	struct drbd_connection *affected_connection = connection;
 	struct drbd_resource *resource = connection->resource;
 	struct drbd_peer_device *peer_device = NULL;
-	struct p_twopc_request *p = pi->data;
 	struct twopc_state_change *state_change = &resource->twopc.state_change;
 	enum chg_state_flags flags = CS_VERBOSE | CS_LOCAL_ONLY;
 	enum drbd_state_rv rv = SS_SUCCESS;
@@ -12676,14 +12716,14 @@ static struct data_cmd drbd_cmd_handler[] = {
 	[P_OUT_OF_SYNC]     = { 0, sizeof(struct p_block_desc), receive_out_of_sync },
 	[P_CONN_ST_CHG_REQ] = { 0, sizeof(struct p_req_state), receive_req_state },
 	[P_PROTOCOL_UPDATE] = { 1, sizeof(struct p_protocol), receive_protocol },
-	[P_TWOPC_PREPARE] = { 0, sizeof(struct p_twopc_request), receive_twopc },
-	[P_TWOPC_PREP_RSZ]  = { 0, sizeof(struct p_twopc_request), receive_twopc },
-	[P_TWOPC_ABORT] = { 0, sizeof(struct p_twopc_request), receive_twopc },
+	[P_TWOPC_PREPARE] = { 1, TWOPC_REQUEST_V2_SIZE, receive_twopc },
+	[P_TWOPC_PREP_RSZ]  = { 1, TWOPC_REQUEST_V2_SIZE, receive_twopc },
+	[P_TWOPC_ABORT] = { 1, TWOPC_REQUEST_V2_SIZE, receive_twopc },
 	[P_DAGTAG]	    = { 0, sizeof(struct p_dagtag), receive_dagtag },
 	[P_UUIDS110]	    = { 1, sizeof(struct p_uuids110), receive_uuids110 },
 	[P_PEER_DAGTAG]     = { 0, sizeof(struct p_peer_dagtag), receive_peer_dagtag },
 	[P_CURRENT_UUID]    = { 0, sizeof(struct p_current_uuid), receive_current_uuid },
-	[P_TWOPC_COMMIT]    = { 0, sizeof(struct p_twopc_request), receive_twopc },
+	[P_TWOPC_COMMIT]    = { 1, TWOPC_REQUEST_V2_SIZE, receive_twopc },
 	[P_TRIM]	    = { 0, sizeof(struct p_trim), receive_Data },
 	[P_ZEROES]	    = { 0, sizeof(struct p_trim), receive_Data },
 	[P_RS_DEALLOCATED]  = { 0, sizeof(struct p_block_desc), receive_rs_deallocated },
@@ -14420,7 +14460,10 @@ static int got_RqSReply(struct drbd_connection *connection, struct packet_info *
 static int got_twopc_reply(struct drbd_connection *connection, struct packet_info *pi)
 {
 	struct drbd_resource *resource = connection->resource;
-	struct p_twopc_reply *p = pi->data;
+	struct p_twopc_reply reply = {};
+	struct p_twopc_reply *p = &reply;
+
+	memcpy(p, pi->data, min_t(unsigned int, pi->size, sizeof(*p)));
 
 	write_lock_irq(&resource->state_rwlock);
 	if (resource->twopc_reply.initiator_node_id == be32_to_cpu(p->initiator_node_id) &&
@@ -15604,9 +15647,9 @@ static struct meta_sock_cmd ack_receiver_tbl[] = {
 	[P_CONN_ST_CHG_REPLY] = { sizeof(struct p_req_state_reply), got_RqSReply },
 	[P_PEER_ACK]	      = { sizeof(struct p_peer_ack), got_peer_ack },
 	[P_PEERS_IN_SYNC]     = { sizeof(struct p_peer_block_desc), got_peers_in_sync },
-	[P_TWOPC_YES]	      = { sizeof(struct p_twopc_reply), got_twopc_reply },
-	[P_TWOPC_NO]	      = { sizeof(struct p_twopc_reply), got_twopc_reply },
-	[P_TWOPC_RETRY]	      = { sizeof(struct p_twopc_reply), got_twopc_reply },
+	[P_TWOPC_YES]	      = { TWOPC_REPLY_V2_SIZE, got_twopc_reply },
+	[P_TWOPC_NO]	      = { TWOPC_REPLY_V2_SIZE, got_twopc_reply },
+	[P_TWOPC_RETRY]	      = { TWOPC_REPLY_V2_SIZE, got_twopc_reply },
 	[P_FLUSH_FORWARD]     = { sizeof(struct p_flush_forward), got_flush_forward },
 	[P_RS_DAGTAG_REACHED]     = { sizeof(struct p_block_ack), got_RSDagtagReached },
 	[P_RS_DAGTAG_UNREACHABLE] = { sizeof(struct p_block_ack), got_RSDagtagUnreachable },
@@ -15659,6 +15702,10 @@ static int decode_meta_cmd(struct drbd_connection *connection, const u8 *pos, st
 
 	cmd = &ack_receiver_tbl[pi->cmd];
 	payload_size = cmd->pkt_size;
+	if (cmd->fn == got_twopc_reply &&
+	    connection->agreed_features & DRBD_FF_2PC_V3 &&
+	    pi->size >= payload_size && pi->size <= DRBD_TWOPC_MAX_SIZE)
+		payload_size = pi->size;
 	if (pi->size != payload_size) {
 		drbd_err(connection, "Wrong packet size on meta (c: %d, l: %d)\n",
 			 pi->cmd, pi->size);
