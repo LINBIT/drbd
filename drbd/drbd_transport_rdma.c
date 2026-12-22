@@ -1491,13 +1491,17 @@ out_undo:
 	return err;
 }
 
-static void dtr_flow_control(struct dtr_flow *flow, gfp_t gfp_mask)
+static bool dtr_flow_control_wanted(struct dtr_flow *flow, int new_rx_descs)
 {
-	int n, known_to_peer = atomic_read(&flow->rx_descs_known_to_peer);
+	int known_to_peer = atomic_read(&flow->rx_descs_known_to_peer);
 	int tx_descs_max = flow->tx_descs_max;
 
-	n = dtr_new_rx_descs(flow);
-	if (n > tx_descs_max / 8 || known_to_peer < tx_descs_max / 8)
+	return new_rx_descs > tx_descs_max / 8 || known_to_peer < tx_descs_max / 8;
+}
+
+static void dtr_flow_control(struct dtr_flow *flow, gfp_t gfp_mask)
+{
+	if (dtr_flow_control_wanted(flow, dtr_new_rx_descs(flow)))
 		dtr_send_flow_control_msg(flow->path, gfp_mask);
 }
 
@@ -2145,17 +2149,47 @@ static void __dtr_refill_rx_desc(struct dtr_path *path, enum drbd_stream stream)
 	}
 }
 
+/*
+ * Tell whether dtr_refill_rx_descs_work_fn() has anything to do for this path:
+ * a flow that runs low on posted rx_descs, or a flow control message that is
+ * due. The receive path asks for every packet it takes off a stream, so that
+ * it only wakes the worker when needed. A flow control message that would
+ * announce no new rx_descs is not sent, see dtr_send_flow_control_msg().
+ */
+static bool dtr_path_needs_refill_work(struct dtr_path *path)
+{
+	bool flow_control_wanted = false;
+	int new_rx_descs = 0;
+	int i;
+
+	for (i = DATA_STREAM; i <= CONTROL_STREAM; i++) {
+		struct dtr_flow *flow = &path->flow[i];
+		int n;
+
+		if (atomic_read(&flow->rx_descs_posted) < flow->rx_descs_want_posted / 2)
+			return true;
+
+		n = dtr_new_rx_descs(flow);
+		new_rx_descs += n;
+		if (dtr_flow_control_wanted(flow, n))
+			flow_control_wanted = true;
+	}
+
+	return flow_control_wanted && new_rx_descs > 0;
+}
+
 static void dtr_refill_rx_desc(struct dtr_transport *rdma_transport,
 			       enum drbd_stream stream)
 {
 	struct drbd_transport *transport = &rdma_transport->transport;
-	struct drbd_path *drbd_path;
+	struct dtr_path *path;
 
-	for_each_path_ref(drbd_path, transport) {
-		struct dtr_path *path = container_of(drbd_path, struct dtr_path, path);
-
-		schedule_work(&path->refill_rx_descs_work);
+	rcu_read_lock();
+	list_for_each_entry_rcu(path, &transport->paths, path.list) {
+		if (dtr_path_needs_refill_work(path))
+			schedule_work(&path->refill_rx_descs_work);
 	}
+	rcu_read_unlock();
 }
 
 static int dtr_repost_rx_desc(struct dtr_cm *cm, struct dtr_rx_desc *rx_desc)
