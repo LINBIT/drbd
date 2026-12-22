@@ -703,33 +703,27 @@ static int resource_members_show(struct seq_file *m, void *pos)
 	return 0;
 }
 
-/* make sure at *open* time that the respective object won't go away. */
+/*
+ * Make sure at *open* time that the respective object won't go away.
+ *
+ * The debugfs core keeps the file from being removed while ->open() runs,
+ * and refuses to open a file that was already removed. The files of an
+ * object are created after the last step of its creation that can fail,
+ * and removed before its base references are dropped, so the object's
+ * memory is valid here.
+ */
 static int drbd_single_open(struct file *file, int (*show)(struct seq_file *, void *),
 				void *data, struct kref *kref,
 				void (*release)(struct kref *))
 {
-	struct dentry *parent;
-	int ret = -ESTALE;
+	int ret;
 
-	/* Are we still linked,
-	 * or has debugfs_remove() already been called? */
-	parent = file->f_path.dentry->d_parent;
-	/* not sure if this can happen: */
-	if (!parent || !parent->d_inode)
-		goto out;
-	/* serialize with d_delete() */
-	inode_lock(d_inode(parent));
-	/* Make sure the object is still alive */
-	if (simple_positive(file->f_path.dentry)
-	&& kref_get_unless_zero(kref))
-		ret = 0;
-	inode_unlock(d_inode(parent));
-	if (!ret) {
-		ret = single_open(file, show, data);
-		if (ret)
-			kref_put(kref, release);
-	}
-out:
+	if (!kref_get_unless_zero(kref))
+		return -ESTALE;
+
+	ret = single_open(file, show, data);
+	if (ret)
+		kref_put(kref, release);
 	return ret;
 }
 
@@ -1633,14 +1627,6 @@ static int drbd_single_open_peer_device(struct file *file,
 	struct drbd_device *device = peer_device->device;
 	struct drbd_connection *connection = peer_device->connection;
 	bool got_connection, got_device;
-	struct dentry *parent;
-
-	parent = file->f_path.dentry->d_parent;
-	if (!parent || !parent->d_inode)
-		goto out;
-	inode_lock(d_inode(parent));
-	if (!simple_positive(file->f_path.dentry))
-		goto out_unlock;
 
 	got_connection = kref_get_unless_zero(&connection->kref);
 	got_device = kref_get_unless_zero(&device->kref);
@@ -1648,7 +1634,6 @@ static int drbd_single_open_peer_device(struct file *file,
 	if (got_connection && got_device) {
 		int ret;
 
-		inode_unlock(d_inode(parent));
 		ret = single_open(file, show, peer_device);
 		if (ret) {
 			kref_put(&connection->kref, drbd_destroy_connection);
@@ -1661,9 +1646,6 @@ static int drbd_single_open_peer_device(struct file *file,
 		kref_put(&connection->kref, drbd_destroy_connection);
 	if (got_device)
 		kref_put(&device->kref, drbd_destroy_device);
-out_unlock:
-	inode_unlock(d_inode(parent));
-out:
 	return -ESTALE;
 }
 
