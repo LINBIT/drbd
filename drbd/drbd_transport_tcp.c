@@ -566,6 +566,7 @@ struct tls_handshake_wait {
 	struct completion done;
 	struct sock *sk;
 	int status;
+	bool pending; /* submitted, done not yet consumed */
 };
 
 static void tls_handshake_done(void *data, int status, key_serial_t peerid)
@@ -617,6 +618,9 @@ static int tls_init_hello(struct socket **sockp, const char *peername,
 		err = hello(&tls_args, GFP_KERNEL);
 	} while (err == -EAGAIN);
 
+	if (!err)
+		tls_wait->pending = true;
+
 	return err;
 }
 
@@ -628,15 +632,32 @@ static int tls_wait_hello(struct tls_handshake_wait *csocket_tls_wait,
 		&csocket_tls_wait->done, timeout);
 	if (!remaining)
 		return -ETIMEDOUT;
+	csocket_tls_wait->pending = false;
 
 	if (!wait_for_completion_timeout(&dsocket_tls_wait->done, remaining))
 		return -ETIMEDOUT;
+	dsocket_tls_wait->pending = false;
 
 	/* A fatal error on either socket outranks a transient one. */
 	if (dtt_socket_err_to_eagain(csocket_tls_wait->status) != -EAGAIN)
 		return csocket_tls_wait->status ?: dsocket_tls_wait->status;
 
 	return dsocket_tls_wait->status ?: csocket_tls_wait->status;
+}
+
+/*
+ * The tls_handshake_wait structures live on the stack of dtt_connect().
+ * When the cancel loses to handshake_complete(), tls_handshake_done() is
+ * about to run or running; wait for it before the stack frame goes away.
+ */
+static void tls_cancel_hello(struct tls_handshake_wait *tls_wait)
+{
+	if (!IS_ENABLED(CONFIG_BLK_DEV_DRBD_TCP_TLS) || !tls_wait->pending)
+		return;
+
+	if (!tls_handshake_cancel(tls_wait->sk))
+		wait_for_completion(&tls_wait->done);
+	tls_wait->pending = false;
 }
 
 
@@ -1538,6 +1559,8 @@ out_eagain:
 	err = -EAGAIN;
 
 out_release_sockets:
+	tls_cancel_hello(&dsocket_tls_wait);
+	tls_cancel_hello(&csocket_tls_wait);
 	dtt_socket_free(&dsocket);
 	dtt_socket_free(&csocket);
 
