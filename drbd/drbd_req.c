@@ -120,7 +120,7 @@ static void queue_peer_ack_send(struct drbd_resource *resource,
 			peer_ack->pending_mask |= NODE_MASK(node_id);
 
 		peer_ack->queued_mask |= NODE_MASK(node_id);
-		queue_work(connection->ack_sender, &connection->peer_ack_work);
+		drbd_queue_ack_sender_work(connection, &connection->peer_ack_work);
 	}
 	rcu_read_unlock();
 }
@@ -1258,7 +1258,7 @@ static void recheck_flush_answer(struct drbd_connection *connection)
 
 	if (resource->cached_susp && READ_ONCE(connection->flush_sequence) &&
 	    connection->cstate[NOW] == C_CONNECTED)
-		queue_work(connection->ack_sender, &connection->peer_ack_work);
+		drbd_queue_ack_sender_work(connection, &connection->peer_ack_work);
 }
 
 /* obviously this could be coded as many single functions

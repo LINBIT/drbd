@@ -1458,8 +1458,16 @@ start:
 	mutex_unlock(&connection->mutex[DATA_STREAM]);
 	have_mutex = false;
 
+	/* An ordered workqueue has no NUMA affinity, its worker may run on any
+	 * CPU. The ack_sender shares the peer requests with the receiver; keep
+	 * it on the node of the threads. All work gets queued with
+	 * drbd_queue_ack_sender_work() towards the same CPU for the lifetime of
+	 * the workqueue, so with max_active == 1 it is still executed in order.
+	 */
+	connection->ack_sender_cpu = cpumask_empty(resource->cpu_mask) ?
+		WORK_CPU_UNBOUND : cpumask_first(resource->cpu_mask);
 	connection->ack_sender =
-		alloc_ordered_workqueue("drbd_as_%s", WQ_MEM_RECLAIM, resource->name);
+		alloc_workqueue("drbd_as_%s", WQ_UNBOUND | WQ_MEM_RECLAIM, 1, resource->name);
 	if (!connection->ack_sender) {
 		drbd_err(connection, "Failed to create workqueue ack_sender\n");
 		schedule_timeout_uninterruptible(HZ);
@@ -1710,7 +1718,7 @@ static void drbd_rs_queue_release(struct drbd_device *device)
 			continue;
 		read_lock_irqsave(&resource->state_rwlock, irq_flags);
 		if (connection->cstate[NOW] == C_CONNECTED)
-			queue_work(connection->ack_sender, &connection->send_acks_work);
+			drbd_queue_ack_sender_work(connection, &connection->send_acks_work);
 		read_unlock_irqrestore(&resource->state_rwlock, irq_flags);
 	}
 	rcu_read_unlock();
@@ -6122,7 +6130,8 @@ static int receive_flush_requests(struct drbd_connection *connection, struct pac
 	rcu_read_lock();
 	for_each_connection_rcu(other_connection, resource) {
 		if (other_connection->cstate[NOW] == C_CONNECTED)
-			queue_work(other_connection->ack_sender, &other_connection->peer_ack_work);
+			drbd_queue_ack_sender_work(other_connection,
+						   &other_connection->peer_ack_work);
 		else if (flush_ack_on_behalf_allowed(other_connection))
 			queue_flush_ack(connection, other_connection->peer_node_id, flush_sequence);
 	}
