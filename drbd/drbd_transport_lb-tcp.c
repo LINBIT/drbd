@@ -90,6 +90,8 @@ struct dtl_transport {
 	struct dtl_stream streams[2];
 	struct buffer rbuf;
 	atomic_t connected_paths;
+	/* control_is_server of the path that brought connected_paths to 1 */
+	bool first_control_is_server;
 	wait_queue_head_t connected_paths_change;
 	int err;
 	/* The connect worker connects the paths one after another, so at most one
@@ -143,6 +145,7 @@ struct dtl_path {
 	struct drbd_path path;
 	struct dtl_flow flow[2];
 	unsigned long flags;
+	bool control_is_server;	/* this node accepted the control socket */
 };
 
 static int dtl_init(struct drbd_transport *transport);
@@ -1050,7 +1053,8 @@ static bool dtl_path_established(struct drbd_transport *transport, struct dtl_pa
 			drbd_path_event(transport, drbd_path);
 		}
 	} else if (!test_and_set_bit(TR_ESTABLISHED, &drbd_path->flags)) {
-		atomic_inc(&dtl_transport->connected_paths);
+		if (atomic_inc_return(&dtl_transport->connected_paths) == 1)
+			dtl_transport->first_control_is_server = path->control_is_server;
 
 		for (i = DATA_STREAM; i <= CONTROL_STREAM; i++) {
 			if (lb) {
@@ -1498,6 +1502,7 @@ static void dtl_do_first_packet(struct dtl_transport *dtl_transport, struct dtl_
 			tr_warn(transport, "initial packet M crossed\n");
 		dtl_socket_free(transport, &path->flow[CONTROL_STREAM]);
 		dtl_setup_socket(dtl_transport, s, &path->flow[CONTROL_STREAM]);
+		path->control_is_server = true;
 		break;
 	default:
 		mutex_unlock(&dtl_transport->sockets_mutex);
@@ -1507,10 +1512,7 @@ static void dtl_do_first_packet(struct dtl_transport *dtl_transport, struct dtl_
 	}
 	mutex_unlock(&dtl_transport->sockets_mutex);
 
-	if (dtl_path_established(transport, path)) {
-		if (atomic_read(&dtl_transport->connected_paths) == 1 && fp == P_INITIAL_META)
-			set_bit(RESOLVE_CONFLICTS, &transport->flags);
-	} else {
+	if (!dtl_path_established(transport, path)) {
 		/* successful accept, not yet both -> speed up next connect attempt */
 		if (test_bit(DTL_CONNECTING, &dtl_transport->flags))
 			mod_delayed_work(system_wq, &dtl_transport->connect_work, 1);
@@ -1695,12 +1697,11 @@ static void dtl_connect_work_fn(struct work_struct *work)
 			continue;
 		}
 		dtl_setup_socket(dtl_transport, s, flow);
+		if (!use_for_data)
+			path->control_is_server = false;
 		mutex_unlock(&dtl_transport->sockets_mutex);
 
-		if (dtl_path_established(transport, path)) {
-			if (atomic_read(&dtl_transport->connected_paths) == 1 && !use_for_data)
-				clear_bit(RESOLVE_CONFLICTS, &transport->flags);
-		}
+		dtl_path_established(transport, path);
 	}
 
 	if (to_connect && test_bit(DTL_CONNECTING, &dtl_transport->flags)) {
@@ -1802,6 +1803,18 @@ static int dtl_connect(struct drbd_transport *transport)
 
 	if (err < 0)
 		dtl_transport->err = err;
+
+	/* Both ends must decide the bit from the same socket, whichever
+	 * socket completed the path on either end.
+	 */
+	if (!dtl_transport->err) {
+		mutex_lock(&dtl_transport->sockets_mutex);
+		if (dtl_transport->first_control_is_server)
+			set_bit(RESOLVE_CONFLICTS, &transport->flags);
+		else
+			clear_bit(RESOLVE_CONFLICTS, &transport->flags);
+		mutex_unlock(&dtl_transport->sockets_mutex);
+	}
 
 	return dtl_transport->err;
 }
