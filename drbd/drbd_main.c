@@ -4908,6 +4908,17 @@ out_no_disk:
 	return err;
 }
 
+/*
+ * The peer device is about to be freed. Shut its timers down so that a late
+ * mod_timer(), e.g. from drbd_start_resync(), cannot arm them again.
+ */
+static void drbd_shutdown_peer_device_timers(struct drbd_peer_device *peer_device)
+{
+	timer_shutdown_sync(&peer_device->start_resync_timer);
+	timer_shutdown_sync(&peer_device->wf_bitmap_t_timer);
+	timer_shutdown_sync(&peer_device->resync_timer);
+}
+
 /**
  * drbd_unregister_device()  -  make a device "invisible"
  * @device: DRBD device to unregister
@@ -4942,6 +4953,8 @@ void drbd_unregister_device(struct drbd_device *device)
 	destroy_workqueue(device->submit.wq);
 	device->submit.wq = NULL;
 	timer_shutdown_sync(&device->request_timer);
+	for_each_peer_device(peer_device, device)
+		drbd_shutdown_peer_device_timers(peer_device);
 }
 
 void drbd_reclaim_device(struct rcu_head *rp)
@@ -5004,6 +5017,8 @@ void drbd_unregister_connection(struct drbd_connection *connection)
 	drbd_debugfs_connection_cleanup(connection);
 
 	shutdown_connect_timer(connection);
+	idr_for_each_entry(&connection->peer_devices, peer_device, vnr)
+		drbd_shutdown_peer_device_timers(peer_device);
 
 	rr = drbd_free_peer_reqs(connection, &connection->done_ee);
 	if (rr)
