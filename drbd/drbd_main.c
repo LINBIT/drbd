@@ -3484,12 +3484,15 @@ static void drbd_release(struct gendisk *gd)
 		 * through any mask, so the waits themselves ignore signals.
 		 */
 		rv = drbd_set_role(resource, R_SECONDARY, CS_NO_SIGNALS, tag.buf, NULL);
+		/* The peers answer; try again once their change is done. */
+		if (rv == SS_CONCURRENT_ST_CHG)
+			rv = drbd_set_role(resource, R_SECONDARY, CS_NO_SIGNALS, tag.buf, NULL);
 		/*
-		 * Nor should it stay Primary because the cluster did not agree.
+		 * Nor should it stay Primary because a peer does not answer.
 		 * Demote locally, as before demotion became a two-phase commit;
 		 * the peers learn the new role from a P_STATE.
 		 */
-		if (rv == SS_TIMEOUT || rv == SS_CONCURRENT_ST_CHG || rv == SS_CW_FAILED_BY_PEER) {
+		if (rv == SS_TIMEOUT) {
 			drbd_warn(resource, "Cluster-wide demotion failed: %s, demoting locally\n",
 				  drbd_set_st_err_str(rv));
 			rv = drbd_set_role(resource, R_SECONDARY,
