@@ -186,6 +186,7 @@ int drbd_dax_al_initialize(struct drbd_device *device)
 			LC_FREE;
 		slots[i] = cpu_to_be32(extent_nr);
 	}
+	arch_wb_cache_pmem(al_on_pmem, struct_size(al_on_pmem, slots, al_slots));
 
 	return 0;
 }
