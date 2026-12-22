@@ -1983,9 +1983,6 @@ struct drbd_device {
 #endif
 	struct ratelimit_state ratelimit[__D_RL_D_N];
 
-	unsigned int vnr;	/* volume number within the resource */
-	unsigned int minor;	/* device minor number */
-
 	struct kref kref;
 	struct kref_debug_info kref_debug;
 
@@ -2042,9 +2039,6 @@ struct drbd_device {
 	int bcast_cstate_new_84;
 #endif
 
-	/* configured by drbdsetup */
-	struct drbd_backing_dev *ldev; /* enclose accessing code in get_ldev() / put_ldev() */
-
 	/* Used to close backing devices and destroy related structures. */
 	struct work_struct ldev_destroy_work;
 
@@ -2055,57 +2049,74 @@ struct drbd_device {
 	struct work_struct rehandshake_work;
 
 	struct request_queue *rq_queue;
-	struct gendisk	    *vdisk;
 
 	unsigned long last_reattach_jif;
 	struct timer_list md_sync_timer;
 	struct timer_list request_timer;
 
-	enum drbd_disk_state disk_state[2];
-	wait_queue_head_t misc_wait;
-	unsigned int read_cnt;
-	unsigned int writ_cnt;
-	unsigned int al_writ_cnt;
-	unsigned int bm_writ_cnt;
 	unsigned int multi_bio_cnt; /* peer_reqs that needed multiple bios */
-	atomic_t ap_bio_cnt[2];	 /* Requests we need to complete. [READ] and [WRITE] */
-	atomic_t local_cnt;	 /* Waiting for local completion */
 	unsigned int cbt_flush_writ_cnt; /* writ_cnt at the last cbt-flush */
-	atomic_t ap_actlog_cnt;  /* Requests waiting for activity log */
-	atomic_t wait_for_actlog; /* Peer requests waiting for activity log */
-	/* worst case extent count needed to satisfy both requests and peer requests
-	 * currently waiting for the activity log */
-	atomic_t wait_for_actlog_ecnt;
-
-	atomic_t suspend_cnt;	/* recursive suspend counter, if non-zero, IO will be blocked. */
-
-	/* Interval trees of pending requests */
-	spinlock_t interval_lock;
-	struct rb_root read_requests; /* Local reads */
-	struct rb_root requests; /* Local and peer writes, resync operations etc. */
-
-	/* for statistics and timeouts */
-	/* [0] read, [1] write */
-	spinlock_t pending_completion_lock;
-	struct list_head pending_master_completion[2];
-	struct list_head pending_completion[2];
-
-	struct drbd_bitmap *bitmap; /* enclose accessing code in get_ldev() / put_ldev() */
 	/* We may want to report on resync progress
 	 * even after we detached again (bitmap == NULL).
 	 * Cache the last bitmap block size here.
 	 */
 	unsigned int last_bm_block_shift;
 
+	/*
+	 * The members up to md_io are grouped by who writes them in the I/O
+	 * path, one group per cache line, so that the submitters, the sender
+	 * and the completion contexts do not invalidate each other's lines
+	 * more than necessary.
+	 *
+	 * Read by every request, written by configuration and state changes
+	 * only.
+	 */
+	unsigned int vnr ____cacheline_aligned_in_smp;	/* volume number within the resource */
+	unsigned int minor;	/* device minor number */
+	/* configured by drbdsetup */
+	struct drbd_backing_dev *ldev; /* enclose accessing code in get_ldev() / put_ldev() */
+	struct gendisk	    *vdisk;
+	enum drbd_disk_state disk_state[2];
+	struct drbd_bitmap *bitmap; /* enclose accessing code in get_ldev() / put_ldev() */
+	struct lru_cache *act_log;	/* activity log */
 	int open_cnt;
 	bool writable;
+	bool cached_err_io; /* complete all IOs with error */
+	atomic_t suspend_cnt;	/* recursive suspend counter, if non-zero, IO will be blocked. */
+
+	/* Counted per request */
+	/* Requests we need to complete. [READ] and [WRITE] */
+	atomic_t ap_bio_cnt[2] ____cacheline_aligned_in_smp;
+	atomic_t local_cnt;	 /* Waiting for local completion */
+	atomic_t ap_actlog_cnt;  /* Requests waiting for activity log */
+	atomic_t wait_for_actlog; /* Peer requests waiting for activity log */
+	/* worst case extent count needed to satisfy both requests and peer requests
+	 * currently waiting for the activity log */
+	atomic_t wait_for_actlog_ecnt;
+	unsigned int read_cnt;
+	unsigned int writ_cnt;
+	unsigned int al_writ_cnt;
+	unsigned int bm_writ_cnt;
+	wait_queue_head_t misc_wait;
+
+	/* Interval trees of pending requests */
+	spinlock_t interval_lock ____cacheline_aligned_in_smp;
+	struct rb_root read_requests; /* Local reads */
+	struct rb_root requests; /* Local and peer writes, resync operations etc. */
+
+	/* for statistics and timeouts */
+	/* [0] read, [1] write */
+	spinlock_t pending_completion_lock ____cacheline_aligned_in_smp;
+	struct list_head pending_master_completion[2];
+	struct list_head pending_completion[2];
+
+	spinlock_t al_lock ____cacheline_aligned_in_smp;
+	wait_queue_head_t al_wait;
+
 	/* FIXME clean comments, restructure so it is more obvious which
 	 * members are protected by what */
 
-	struct drbd_md_io md_io;
-	spinlock_t al_lock;
-	wait_queue_head_t al_wait;
-	struct lru_cache *act_log;	/* activity log */
+	struct drbd_md_io md_io ____cacheline_aligned_in_smp;
 	unsigned al_histogram[AL_UPDATES_PER_TRANSACTION+1];
 	unsigned int al_tr_number;
 	int al_tr_cycle;
@@ -2170,7 +2181,6 @@ struct drbd_device {
 				 * reconciliation direction
 				 */
 	bool cached_state_unstable; /* updates with each state change */
-	bool cached_err_io; /* complete all IOs with error */
 	sector_t auto_grow_asked; /* the backing-device maximum a cluster-wide
 				   * size change already answered for; see
 				   * drbd_auto_grow().  No lock: a lost update
