@@ -6991,6 +6991,7 @@ static int bitmap_mod_after_handshake(struct drbd_peer_device *peer_device, enum
 {
 	struct drbd_device *device = peer_device->device;
 
+	clear_bit(CLEAR_BITMAP_ON_RECEIVE, peer_device->flags);
 	if (strategy == SYNC_SOURCE_COPY_BITMAP) {
 		int from;
 
@@ -7024,13 +7025,10 @@ static int bitmap_mod_after_handshake(struct drbd_peer_device *peer_device, enum
 		drbd_resume_io(device);
 	} else if (strategy == SYNC_TARGET_CLEAR_BITMAP) {
 		drbd_info(peer_device, "Resync source provides bitmap (node_id=%d)\n", peer_node_id);
-		if (drbd_suspend_io_receiver(peer_device))
-			return -ECONNABORTED;
-		drbd_bm_slot_lock(peer_device, "bm_clear_many_bits sync_handshake", BM_LOCK_BULK);
-		drbd_bm_clear_many_bits(peer_device, 0, -1UL);
-		drbd_bm_write(device, NULL);
-		drbd_bm_slot_unlock(peer_device);
-		drbd_resume_io(device);
+		/* Clear only once the source sends its bitmap: an aborted
+		 * handshake must keep the bits.
+		 */
+		set_bit(CLEAR_BITMAP_ON_RECEIVE, peer_device->flags);
 	} else if (strategy == SYNC_SOURCE_SET_BITMAP || strategy == SYNC_TARGET_SET_BITMAP) {
 		int err;
 
@@ -11822,6 +11820,7 @@ static int receive_bitmap(struct drbd_connection *connection, struct packet_info
 	enum drbd_repl_state repl_state;
 	struct drbd_device *device;
 	struct bm_xfer_ctx c;
+	bool cleared;
 	int err = -EIO;
 
 	peer_device = conn_peer_device(connection, pi->vnr);
@@ -11842,7 +11841,17 @@ static int receive_bitmap(struct drbd_connection *connection, struct packet_info
 		return -EIO;
 	}
 
+	cleared = test_and_clear_bit(CLEAR_BITMAP_ON_RECEIVE, peer_device->flags) &&
+		peer_device->repl_state[NOW] == L_WF_BITMAP_T;
+	if (cleared && drbd_suspend_io_receiver(peer_device)) {
+		put_ldev(device);
+		return -ECONNABORTED;
+	}
 	drbd_bm_slot_lock(peer_device, "receive bitmap", BM_LOCK_CLEAR | BM_LOCK_BULK);
+	if (cleared) {
+		drbd_bm_clear_many_bits(peer_device, 0, -1UL);
+		drbd_resume_io(device);
+	}
 	/* you are supposed to send additional out-of-sync information
 	 * if you actually set bits during this phase */
 
@@ -11936,6 +11945,9 @@ static int receive_bitmap(struct drbd_connection *connection, struct packet_info
 
 	return 0;
  out:
+	/* Only part of the source's bitmap replaced the cleared bits */
+	if (err && cleared)
+		drbd_bm_set_many_bits(peer_device, 0, -1UL);
 	drbd_bm_slot_unlock(peer_device);
 	put_ldev(device);
 	return err;
