@@ -12,7 +12,7 @@
 int drbd_dax_open(struct drbd_backing_dev *bdev);
 void drbd_dax_close(struct drbd_backing_dev *bdev);
 int drbd_dax_map(struct drbd_backing_dev *bdev);
-void drbd_dax_al_update(struct drbd_device *device, struct lc_element *al_ext);
+void drbd_dax_al_commit_locked(struct drbd_device *device);
 void drbd_dax_al_begin_io_commit(struct drbd_device *device);
 int drbd_dax_al_initialize(struct drbd_device *device);
 void *drbd_dax_bitmap(struct drbd_device *device, unsigned long want);

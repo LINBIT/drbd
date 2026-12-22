@@ -254,51 +254,47 @@ struct lc_element *_al_get_nonblock(struct drbd_device *device, unsigned int enr
 }
 
 #if IS_ENABLED(CONFIG_DRBD_DAX)
-static
-struct lc_element *_al_get(struct drbd_device *device, unsigned int enr)
-{
-	struct lc_element *al_ext;
-
-	spin_lock_irq(&device->al_lock);
-	al_ext = lc_get(device->act_log, enr);
-	spin_unlock_irq(&device->al_lock);
-
-	return al_ext;
-}
-
 static bool
 drbd_dax_begin_io_fp(struct drbd_device *device, unsigned int first, unsigned int last)
 {
 	/* The slow path flushes before it persists an eviction */
 	bool may_evict = !al_needs_backing_flush(device);
+	struct lru_cache *al;
 	struct lc_element *al_ext;
 	unsigned long flags;
 	unsigned int enr;
-	unsigned int abort_enr;
-	bool wake = 0;
+	bool committed = false;
+	bool wake = false;
 
+	/*
+	 * Hold al_lock from lc_get() to the commit, so that no one commits
+	 * our change without writing its slot, and we commit no one else's
+	 * without writing theirs. Commit each extent before getting the next:
+	 * lc_put() on the abort path needs committed elements.
+	 */
+	spin_lock_irqsave(&device->al_lock, flags);
+	al = device->act_log;
 	for (enr = first; enr <= last; enr++) {
-		al_ext = may_evict ? _al_get(device, enr) : _al_get_nonblock(device, enr);
+		al_ext = may_evict ? lc_get(al, enr) : lc_try_get(al, enr);
 		if (!al_ext)
 			goto abort;
 
-		if (al_ext->lc_number != enr) {
-			spin_lock_irqsave(&device->al_lock, flags);
-			drbd_dax_al_update(device, al_ext);
-			lc_committed(device->act_log);
-			spin_unlock_irqrestore(&device->al_lock, flags);
+		if (al_ext->lc_number != al_ext->lc_new_number) {
+			drbd_dax_al_commit_locked(device);
+			committed = true;
 		}
 	}
+	spin_unlock_irqrestore(&device->al_lock, flags);
+	if (committed)
+		wake_up(&device->al_wait);
 	return true;
 abort:
-	abort_enr = enr;
-	for (enr = first; enr < abort_enr; enr++) {
-		spin_lock_irqsave(&device->al_lock, flags);
-		al_ext = lc_find(device->act_log, enr);
-		wake |= lc_put(device->act_log, al_ext) == 0;
-		spin_unlock_irqrestore(&device->al_lock, flags);
+	while (enr-- > first) {
+		al_ext = lc_find(al, enr);
+		wake |= lc_put(al, al_ext) == 0;
 	}
-	if (wake)
+	spin_unlock_irqrestore(&device->al_lock, flags);
+	if (wake || committed)
 		wake_up(&device->al_wait);
 	return false;
 }

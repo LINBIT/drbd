@@ -121,7 +121,7 @@ int drbd_dax_map(struct drbd_backing_dev *bdev)
 	return 0;
 }
 
-void drbd_dax_al_update(struct drbd_device *device, struct lc_element *al_ext)
+static void drbd_dax_al_update(struct drbd_device *device, struct lc_element *al_ext)
 {
 	struct al_on_pmem *al_on_pmem = device->ldev->al_on_pmem;
 	__be32 *slot = &al_on_pmem->slots[al_ext->lc_index];
@@ -130,18 +130,42 @@ void drbd_dax_al_update(struct drbd_device *device, struct lc_element *al_ext)
 	arch_wb_cache_pmem(slot, sizeof(*slot));
 }
 
-void drbd_dax_al_begin_io_commit(struct drbd_device *device)
+/**
+ * drbd_dax_al_commit_locked() - Commit all pending activity log changes
+ * @device: DRBD device with its meta data on PMEM
+ *
+ * lc_committed() commits every element on the to_be_changed list, whoever
+ * added it, so write all of their slots first. The caller holds al_lock and
+ * wakes al_wait after dropping it.
+ */
+void drbd_dax_al_commit_locked(struct drbd_device *device)
 {
+	struct lru_cache *al = device->act_log;
 	struct lc_element *e;
 
-	spin_lock_irq(&device->al_lock);
+	lockdep_assert_held(&device->al_lock);
 
-	list_for_each_entry(e, &device->act_log->to_be_changed, list)
+	list_for_each_entry(e, &al->to_be_changed, list)
 		drbd_dax_al_update(device, e);
 
-	lc_committed(device->act_log);
+	lc_committed(al);
 
+	/*
+	 * Every lc_get() that set LC_DIRTY ran under al_lock, and nothing is
+	 * pending now. lc_unlock() clears it after a transaction on disk;
+	 * without a transaction lock, clear it here, or lc_try_lock()
+	 * (al-extents change) waits forever.
+	 */
+	clear_bit(__LC_DIRTY, &al->flags);
+}
+
+void drbd_dax_al_begin_io_commit(struct drbd_device *device)
+{
+	spin_lock_irq(&device->al_lock);
+	drbd_dax_al_commit_locked(device);
 	spin_unlock_irq(&device->al_lock);
+
+	wake_up(&device->al_wait);
 }
 
 int drbd_dax_al_initialize(struct drbd_device *device)
