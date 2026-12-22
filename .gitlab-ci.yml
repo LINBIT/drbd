@@ -616,8 +616,10 @@ test:msim:
   # and an unexpected pass -- the normal result of a fix -- is reported.
   # --self names the commit rather than the working tree, so every version in
   # the run is immutable and the expectation resolves for the commit that ran.
+  # --color always: the job log is not a terminal, and GitLab renders the
+  # colour that marks a result the ladder does not expect.
   script:
-    - cd drbd-msim-tests && ./msim-tests run --mode drbd --self "$CI_COMMIT_SHA" --census census.txt
+    - cd drbd-msim-tests && ./msim-tests run --mode drbd --color always --self "$CI_COMMIT_SHA" --census census.txt
   artifacts:
     # provide a convenient name so that the downloaded artifacts can be identified
     name: $CI_PROJECT_NAME-$CI_JOB_ID
