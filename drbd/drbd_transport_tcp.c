@@ -304,6 +304,17 @@ static int dtt_recv_short(struct socket *socket, void *buf, size_t size, int fla
 		case TLS_RECORD_TYPE_DATA:
 			break;
 		case TLS_RECORD_TYPE_ALERT:
+			/* An alert is two octets; a shorter record is invalid. */
+			if (ret < 2) {
+				ret = -EACCES;
+				break;
+			}
+			/*
+			 * tls_alert_recv() reads through msg_iter, which
+			 * kernel_recvmsg() advanced past the data, and past
+			 * iov itself if the record filled it.
+			 */
+			iov_iter_revert(&msg.msg_iter, ret);
 			tls_alert_recv(socket->sk, &msg, &level, &description);
 			ret = (level == TLS_ALERT_LEVEL_FATAL) ? -EACCES : -EAGAIN;
 			break;
