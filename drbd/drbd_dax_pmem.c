@@ -23,6 +23,7 @@
 #include <linux/slab.h>
 #include <linux/dax.h>
 #include <linux/libnvdimm.h>
+#include <linux/overflow.h>
 #include <linux/blkdev.h>
 #include "drbd_int.h"
 #include "drbd_dax_pmem.h"
