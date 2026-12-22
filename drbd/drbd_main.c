@@ -1442,19 +1442,13 @@ int drbd_send_sync_param(struct drbd_peer_device *peer_device)
 	struct drbd_net_conf *nc;
 	struct drbd_peer_device_conf *pdc;
 
-	rcu_read_lock();
-	nc = rcu_dereference(peer_device->connection->transport.net_conf);
-
-	size = apv <= 87 ? sizeof(struct p_rs_param)
-		: apv == 88 ? sizeof(struct p_rs_param)
-			+ strlen(nc->verify_alg) + 1
-		: apv <= 94 ? sizeof(struct p_rs_param_89)
-		: /* apv >= 95 */ sizeof(struct p_rs_param_95);
-
 	cmd = apv >= 89 ? P_SYNC_PARAM89 : P_SYNC_PARAM;
-	rcu_read_unlock();
 
-	p = drbd_prepare_command(peer_device, size, DATA_STREAM);
+	/* The code below fills in all of struct p_rs_param_95, so reserve
+	 * that much. The packet is trimmed to the size of the agreed protocol
+	 * version before it is sent.
+	 */
+	p = drbd_prepare_command(peer_device, sizeof(*p), DATA_STREAM);
 	if (!p)
 		return -EIO;
 
@@ -1490,6 +1484,13 @@ int drbd_send_sync_param(struct drbd_peer_device *peer_device)
 	if (apv >= 89)
 		strscpy(p->csums_alg, nc->csums_alg);
 	rcu_read_unlock();
+
+	size = apv <= 87 ? sizeof(struct p_rs_param)
+		: apv == 88 ? sizeof(struct p_rs_param)
+			+ strlen(p->verify_alg) + 1
+		: apv <= 94 ? sizeof(struct p_rs_param_89)
+		: /* apv >= 95 */ sizeof(struct p_rs_param_95);
+	resize_prepared_command(peer_device->connection, DATA_STREAM, size);
 
 	return drbd_send_command(peer_device, cmd, DATA_STREAM);
 }
@@ -1874,15 +1875,17 @@ int drbd_send_sizes(struct drbd_peer_device *peer_device,
 	unsigned int max_bio_size;
 	unsigned int packet_size;
 
-	packet_size = sizeof(*p);
-	if (connection->agreed_features & DRBD_FF_WSAME)
-		packet_size += sizeof(p->qlim[0]);
-
+	/* The code below fills in p->qlim unconditionally, so reserve room
+	 * for it. Peers without DRBD_FF_WSAME do not get it on the wire.
+	 */
+	packet_size = sizeof(*p) + sizeof(p->qlim[0]);
 	p = drbd_prepare_command(peer_device, packet_size, DATA_STREAM);
 	if (!p)
 		return -EIO;
 
 	memset(p, 0, packet_size);
+	if (!(connection->agreed_features & DRBD_FF_WSAME))
+		resize_prepared_command(connection, DATA_STREAM, sizeof(*p));
 	if (get_ldev_if_state(device, D_NEGOTIATING)) {
 		struct block_device *bdev = device->ldev->backing_bdev;
 		struct request_queue *q = bdev_get_queue(bdev);
