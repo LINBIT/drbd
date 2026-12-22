@@ -1148,6 +1148,9 @@ static int dtt_init_listener(struct drbd_transport *transport,
 
 	err = s_listen->ops->listen(s_listen, DRBD_PEERS_MAX * 2);
 	if (err < 0) {
+		/* Released below; keep dtt_destroy_listener() off it. */
+		unregister_state_change(s_listen->sk, listener);
+		listener->s_listen = NULL;
 		what = "listen";
 		goto out;
 	}
