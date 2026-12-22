@@ -8307,6 +8307,9 @@ static enum drbd_ret_code adm_del_minor(struct drbd_device *device)
 	if (ret != NO_ERROR)
 		return ret;
 
+	/* Fail bios waiting in inc_ap_bio(), del_gendisk() would wait for them. */
+	wake_up(&device->misc_wait);
+
 	for_each_peer_device_ref(peer_device, im, device) {
 		enum drbd_state_rv rv;
 

@@ -2525,8 +2525,13 @@ static bool inc_ap_bio_cond(struct drbd_device *device, int rw)
 	return true;
 }
 
-static void inc_ap_bio(struct drbd_device *device, int rw)
+/* Returns false if the device is being deleted: del_gendisk() waits for this
+ * bio, and no later state change can reach the device to resume I/O.
+ */
+static bool inc_ap_bio(struct drbd_device *device, int rw)
 {
+	bool admitted = false;
+
 	/* we wait here
 	 *    as long as the device is suspended
 	 *    until the bitmap is no longer on the fly during connection
@@ -2535,7 +2540,10 @@ static void inc_ap_bio(struct drbd_device *device, int rw)
 	 * to avoid races with the reconnect code,
 	 * we need to atomic_inc within the spinlock. */
 
-	wait_event(device->misc_wait, inc_ap_bio_cond(device, rw));
+	wait_event(device->misc_wait,
+		   (admitted = inc_ap_bio_cond(device, rw)) ||
+		   test_bit(UNREGISTERED, &device->flags));
+	return admitted;
 }
 
 void __drbd_make_request(struct drbd_device *device, struct bio *bio,
@@ -2545,7 +2553,11 @@ void __drbd_make_request(struct drbd_device *device, struct bio *bio,
 	const int rw = bio_data_dir(bio);
 	struct drbd_request *req;
 
-	inc_ap_bio(device, bio_data_dir(bio));
+	if (!inc_ap_bio(device, rw)) {
+		bio->bi_status = BLK_STS_IOERR;
+		bio_endio(bio);
+		return;
+	}
 	req = drbd_request_prepare(device, bio, start_kt, start_jif);
 	if (IS_ERR_OR_NULL(req))
 		return;
