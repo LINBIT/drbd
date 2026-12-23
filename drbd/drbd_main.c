@@ -4450,6 +4450,8 @@ void drbd_transport_drain(struct drbd_connection *connection)
 	struct drbd_transport_ops *tr_ops = &transport->class->ops;
 	unsigned long deadline;
 	struct net_conf *nc;
+	unsigned long start_jif = jiffies;
+	size_t received = 0;
 	long timeout = 0;
 	void *buf;
 	int rv;
@@ -4477,10 +4479,15 @@ void drbd_transport_drain(struct drbd_connection *connection)
 		}
 		tr_ops->set_rcvtimeo(transport, DATA_STREAM, max_t(long, deadline - jiffies, 1));
 		rv = tr_ops->recv(transport, DATA_STREAM, &buf, DRBD_SOCKET_BUFFER_SIZE, 0);
-		if (rv == 0)
+		if (rv > 0)
+			received += rv;
+		if (rv == 0 ||
+		    (rv < 0 && rv != -EAGAIN && rv != -EINTR && rv != -ERESTARTSYS)) {
+			dynamic_drbd_dbg(connection,
+					 "Peer closed (%d) after %zu bytes and %ums\n",
+					 rv, received, jiffies_to_msecs(jiffies - start_jif));
 			return;
-		if (rv < 0 && rv != -EAGAIN && rv != -EINTR && rv != -ERESTARTSYS)
-			return;
+		}
 	}
 	drbd_warn(connection, "Peer did not close the connection in time\n");
 }

@@ -13262,8 +13262,6 @@ static void conn_disconnect(struct drbd_connection *connection)
 	dry_run = test_and_clear_bit(CONN_DRY_RUN_LOCAL, &connection->flags);
 	clear_bit(CONN_CONGESTED, &connection->flags);
 	clear_bit(CONN_PRE_110, &connection->flags);
-	drain = test_and_clear_bit(WAIT_FOR_PEER_CLOSE, &connection->flags) &&
-		connection->cstate[NOW] == C_DISCONNECTING;
 
 	if (connection->cstate[NOW] == C_STANDALONE)
 		return;
@@ -13274,6 +13272,16 @@ static void conn_disconnect(struct drbd_connection *connection)
 	 * but just in case we are not, we fix it up here.
 	 */
 	change_cstate_tag(connection, C_NETWORK_FAILURE, CS_HARD, "disconnected", NULL);
+
+	/* A state change stops this thread before it updates cstate[NOW]. The
+	 * state_rwlock taken just above makes sure that we see its result.
+	 */
+	drain = test_and_clear_bit(WAIT_FOR_PEER_CLOSE, &connection->flags);
+	if (drain && connection->cstate[NOW] != C_DISCONNECTING) {
+		dynamic_drbd_dbg(connection, "Connection state %s, not waiting for the peer to close\n",
+				 drbd_conn_str(connection->cstate[NOW]));
+		drain = false;
+	}
 
 	del_connect_timer(connection);
 
