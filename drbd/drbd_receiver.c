@@ -11232,12 +11232,16 @@ static int receive_state(struct drbd_connection *connection, struct packet_info 
 		   for temporary network outages! */
 		drbd_err(peer_device, "Aborting Connect, can not thaw IO with an only Consistent peer\n");
 		/* gen-rotate reason: DEGRADE (abort connect; only-Consistent peer,
-		 * cannot thaw).  The connection is torn down below and IO resumes
+		 * cannot thaw).  The connection is torn down and IO resumes
 		 * either way, which finalizes the writes held towards this peer.
 		 */
-		drbd_gen_obligation_mint_before_resume(device, NODE_MASK(peer_device->node_id));
 		begin_state_change(resource, &irq_flags, CS_HARD);
 		__change_cstate(connection, C_PROTOCOL_ERROR);
+		end_state_change(resource, &irq_flags, "abort-connect");
+		/* The mint takes uuid_sem for writing, this connect holds it for reading. */
+		abort_connect(connection);
+		drbd_gen_obligation_mint_before_resume(device, NODE_MASK(peer_device->node_id));
+		begin_state_change(resource, &irq_flags, CS_HARD);
 		__change_io_susp_user(resource, false);
 		end_state_change(resource, &irq_flags, "abort-connect");
 		return -EIO;
