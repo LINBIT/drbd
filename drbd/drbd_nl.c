@@ -4812,7 +4812,6 @@ static int drbd_adm_peer_device_opts(struct sk_buff *skb, struct genl_info *info
 				  "Former intentional diskless peer got bitmap slot %d\n",
 				  peer_device->bitmap_index);
 			drbd_md_sync(device);
-			notify = true;
 		}
 	}
 
@@ -4826,10 +4825,8 @@ static int drbd_adm_peer_device_opts(struct sk_buff *skb, struct genl_info *info
 			goto fail_ret_set;
 		}
 		err = clear_peer_slot(device, peer_device->node_id, MDF_NODE_EXISTS);
-		if (!err) {
+		if (!err)
 			peer_device->bitmap_index = -1;
-			notify = true;
-		}
 	}
 
 	if (!expect(peer_device, new_peer_device_conf->resync_rate >= 1))
@@ -4854,6 +4851,10 @@ static int drbd_adm_peer_device_opts(struct sk_buff *skb, struct genl_info *info
 	err = adjust_resync_fifo(peer_device, new_peer_device_conf, &old_plan);
 	if (err)
 		goto fail;
+
+	/* peer_is_intentional_diskless follows the setting, slot or not */
+	if (old_peer_device_conf->bitmap != new_peer_device_conf->bitmap)
+		notify = true;
 
 	rcu_assign_pointer(peer_device->conf, new_peer_device_conf);
 
