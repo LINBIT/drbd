@@ -9547,6 +9547,21 @@ static void drbd_abort_twopc(struct drbd_resource *resource)
 	}
 }
 
+static bool any_connection_up(struct drbd_resource *resource)
+{
+	struct drbd_connection *connection;
+	bool up = false;
+
+	rcu_read_lock();
+	for_each_connection_rcu(connection, resource) {
+		if (connection->cstate[NOW] == C_CONNECTED ||
+		    connection->cstate[NOW] == C_CONNECTING)
+			up = true;
+	}
+	rcu_read_unlock();
+	return up;
+}
+
 void twopc_timer_fn(struct timer_list *t)
 {
 	struct drbd_resource *resource = timer_container_of(resource, t, twopc_timer);
@@ -9554,8 +9569,13 @@ void twopc_timer_fn(struct timer_list *t)
 
 	write_lock_irqsave(&resource->state_rwlock, irq_flags);
 	if (!test_bit(TWOPC_WORK_PENDING, &resource->flags)) {
-		drbd_err(resource, "Two-phase commit %u timeout\n",
-			   resource->twopc_reply.tid);
+		/* w_after_state_change() expires the timer with the last connection */
+		if (any_connection_up(resource))
+			drbd_err(resource, "Two-phase commit %u timeout\n",
+				 resource->twopc_reply.tid);
+		else
+			drbd_err(resource, "Connection lost during two-phase commit %u\n",
+				 resource->twopc_reply.tid);
 		drbd_abort_twopc(resource);
 	} else {
 		mod_timer(&resource->twopc_timer, jiffies + HZ/10);
