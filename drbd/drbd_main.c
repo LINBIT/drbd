@@ -1155,7 +1155,7 @@ void *__conn_prepare_command(struct drbd_connection *connection, int size,
 	if (connection->cstate[NOW] < C_CONNECTING)
 		return NULL;
 
-	if (connection->send_buffer[drbd_stream].dead)
+	if (connection->send_buffer[drbd_stream].err)
 		return NULL;
 
 	if (!transport->class->ops.stream_ok(transport, drbd_stream))
@@ -1216,7 +1216,7 @@ static int flush_send_buffer(struct drbd_connection *connection, enum drbd_strea
 	unsigned int flags, offset, size;
 	int err;
 
-	if (sbuf->dead)
+	if (sbuf->err)
 		return -EIO;
 
 	size = sbuf->pos - sbuf->unsent + sbuf->allocated_size;
@@ -1242,7 +1242,7 @@ static int flush_send_buffer(struct drbd_connection *connection, enum drbd_strea
 	offset = sbuf->unsent - (char *)page_address(sbuf->page);
 	err = tr_ops->send_page(transport, drbd_stream, sbuf->page, offset, size, flags);
 	if (err)
-		sbuf->dead = true;
+		WRITE_ONCE(sbuf->err, err);
 
 	/* Advance past this range even when the send failed. send_page() may
 	 * have put part of it on the wire, so it must not be sent a second
@@ -1353,7 +1353,7 @@ int drbd_uncork(struct drbd_connection *connection, enum drbd_stream stream)
 	mutex_unlock(&connection->mutex[stream]);
 
 	if (err)
-		change_cstate(connection, C_NETWORK_FAILURE, CS_HARD);
+		drbd_send_failed(connection);
 
 	return err;
 }
@@ -1435,7 +1435,7 @@ void drbd_send_ping_ack_wf(struct work_struct *ws)
 	if (!err)
 		err = send_command(connection, -1, P_PING_ACK, CONTROL_STREAM | SFLAG_FLUSH);
 	if (err)
-		change_cstate(connection, C_NETWORK_FAILURE, CS_HARD);
+		drbd_send_failed(connection);
 
 	kref_debug_put(&connection->kref_debug, 19);
 	kref_put(&connection->kref, drbd_destroy_connection);
@@ -2603,7 +2603,7 @@ static int _drbd_send_page(struct drbd_peer_device *peer_device, struct page *pa
 
 	err = tr_ops->send_page(transport, DATA_STREAM, page, offset, size, msg_flags);
 	if (err)
-		connection->send_buffer[DATA_STREAM].dead = true;
+		WRITE_ONCE(connection->send_buffer[DATA_STREAM].err, err);
 	else
 		peer_device->send_cnt += size >> 9;
 
@@ -2700,7 +2700,7 @@ static int _drbd_send_zc_bio(struct drbd_peer_device *peer_device, struct bio *b
 		if (!err) {
 			err = tr_ops->send_zc_bio(transport, bio);
 			if (err)
-				connection->send_buffer[DATA_STREAM].dead = true;
+				WRITE_ONCE(connection->send_buffer[DATA_STREAM].err, err);
 			else
 				peer_device->send_cnt += bio->bi_iter.bi_size >> 9;
 		}

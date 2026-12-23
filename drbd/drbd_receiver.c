@@ -694,7 +694,7 @@ static void initialize_send_buffer(struct drbd_connection *connection, enum drbd
 	sbuf->pos = page_address(sbuf->page);
 	sbuf->allocated_size = 0;
 	sbuf->additional_size = 0;
-	sbuf->dead = false;
+	sbuf->err = 0;
 }
 
 /* Gets called if a connection is established, or if a new minor gets created
@@ -1173,6 +1173,7 @@ start:
 	have_mutex = false;
 	clear_bit(PING_PENDING, &connection->flags);
 	clear_bit(DISCONNECT_EXPECTED, &connection->flags);
+	clear_bit(CONN_SEND_FAILED, &connection->flags);
 	clear_bit(WAIT_FOR_PEER_CLOSE, &connection->flags);
 	clear_bit(ABORT_DRAIN, &connection->flags);
 	clear_bit(HANDSHAKE_DONE, &connection->flags);
@@ -15356,8 +15357,8 @@ void drbd_send_ping_wf(struct work_struct *ws)
 		set_bit(PING_TIMEOUT_ACTIVE, &connection->flags);
 	}
 	err = drbd_send_ping(connection);
-	if (err)
-		change_cstate(connection, C_NETWORK_FAILURE, CS_HARD);
+	if (err || test_bit(CONN_SEND_FAILED, &connection->flags))
+		drbd_send_failed(connection);
 
 	kref_debug_put(&connection->kref_debug, 19);
 	kref_put(&connection->kref, drbd_destroy_connection);
@@ -15555,12 +15556,33 @@ reconnect:
 	change_cstate(connection, err == -EPROTO ? C_PROTOCOL_ERROR : C_NETWORK_FAILURE, CS_HARD);
 }
 
+/* The peer started a disconnect and we voted yes: its commit may be on the way */
+static bool agreed_to_peer_disconnect(struct drbd_connection *connection)
+{
+	struct drbd_resource *resource = connection->resource;
+
+	return connection->transport.class->drain_before_close &&
+		connection->cstate[NOW] == C_CONNECTED &&
+		resource->remote_state_change &&
+		resource->twopc_reply.is_disconnect &&
+		resource->twopc_reply.initiator_node_id == connection->peer_node_id &&
+		drbd_twopc_between_peer_and_me(connection) &&
+		resource->twopc_prepare_reply_cmd == P_TWOPC_YES;
+}
+
 void drbd_control_event(struct drbd_transport *transport, enum drbd_tr_event event)
 {
 	struct drbd_connection *connection =
 		container_of(transport, struct drbd_connection, transport);
+	unsigned long irq_flags;
 
 	if (event == TIMEOUT) {
+		/* The peer closed the control stream, no PingAck will come */
+		if (READ_ONCE(connection->send_buffer[CONTROL_STREAM].err) ||
+		    test_bit(CONN_SEND_FAILED, &connection->flags)) {
+			drbd_send_failed(connection);
+			return;
+		}
 		if (!test_bit(PING_TIMEOUT_ACTIVE, &connection->flags)) {
 			drbd_queue_ping(connection);
 			return;
@@ -15569,8 +15591,14 @@ void drbd_control_event(struct drbd_transport *transport, enum drbd_tr_event eve
 				drbd_warn(connection, "PingAck did not arrive in time.\n");
 		}
 	} else /* event == CLOSED_BY_PEER */ {
-		if (connection->cstate[NOW] == C_CONNECTED && disconnect_expected(connection))
+		if (connection->cstate[NOW] == C_CONNECTED && disconnect_expected(connection)) {
+			/* TCP would accept one more send, and nobody would answer */
+			read_lock_irqsave(&connection->resource->state_rwlock, irq_flags);
+			if (agreed_to_peer_disconnect(connection))
+				WRITE_ONCE(connection->send_buffer[CONTROL_STREAM].err, -EPIPE);
+			read_unlock_irqrestore(&connection->resource->state_rwlock, irq_flags);
 			return;
+		}
 		/* Expected while conn_disconnect() drains, and nothing to do else */
 		if (connection->cstate[NOW] == C_DISCONNECTING)
 			return;
@@ -15599,6 +15627,41 @@ static bool disconnect_expected(struct drbd_connection *connection)
 	return expect_disconnect;
 }
 
+/* The peer closed a socket. The data socket may still hold what it sent before. */
+static bool send_err_is_peer_close(int err)
+{
+	return err == -EPIPE || err == -ECONNRESET;
+}
+
+/* The connection is lost, unless we agreed to a disconnect of the peer: then the
+ * receiver decides, it finds the commit or the end of the stream.
+ */
+void drbd_send_failed(struct drbd_connection *connection)
+{
+	struct drbd_resource *resource = connection->resource;
+	int data_err = READ_ONCE(connection->send_buffer[DATA_STREAM].err);
+	int control_err = READ_ONCE(connection->send_buffer[CONTROL_STREAM].err);
+	bool closed_by_peer, wait_for_commit;
+	unsigned long irq_flags;
+
+	closed_by_peer = (data_err || control_err) &&
+		(!data_err || send_err_is_peer_close(data_err)) &&
+		(!control_err || send_err_is_peer_close(control_err));
+
+	read_lock_irqsave(&resource->state_rwlock, irq_flags);
+	wait_for_commit = closed_by_peer && agreed_to_peer_disconnect(connection);
+	if (wait_for_commit)
+		set_bit(CONN_SEND_FAILED, &connection->flags);
+	read_unlock_irqrestore(&resource->state_rwlock, irq_flags);
+
+	dynamic_drbd_dbg(connection, "Send failed (data %d, control %d)%s\n",
+			 data_err, control_err,
+			 wait_for_commit ? ", waiting for the commit of the disconnect" : "");
+
+	if (!wait_for_commit)
+		change_cstate(connection, C_NETWORK_FAILURE, CS_HARD);
+}
+
 void drbd_send_acks_wf(struct work_struct *ws)
 {
 	struct drbd_connection *connection =
@@ -15622,7 +15685,7 @@ void drbd_send_acks_wf(struct work_struct *ws)
 
 	/* but unconditionally uncork unless disabled */
 	if (err)
-		change_cstate(connection, C_NETWORK_FAILURE, CS_HARD);
+		drbd_send_failed(connection);
 	else if (tcp_cork)
 		drbd_uncork(connection, CONTROL_STREAM);
 
@@ -15634,7 +15697,7 @@ void drbd_send_peer_ack_wf(struct work_struct *ws)
 		container_of(ws, struct drbd_connection, peer_ack_work);
 
 	if (process_peer_ack_list(connection))
-		change_cstate(connection, C_NETWORK_FAILURE, CS_HARD);
+		drbd_send_failed(connection);
 }
 
 EXPORT_SYMBOL(drbd_alloc_pages); /* for transports */

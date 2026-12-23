@@ -1777,7 +1777,7 @@ static int send_ping_peer(struct drbd_connection *connection)
 	if (!was_pending) {
 		err = drbd_send_ping(connection);
 		if (err)
-			change_cstate(connection, C_NETWORK_FAILURE, CS_HARD);
+			drbd_send_failed(connection);
 	}
 
 	return err;
@@ -3975,7 +3975,8 @@ static void wait_for_sender_todo(struct drbd_connection *connection)
 	uncork = nc ? nc->tcp_cork : 0;
 	rcu_read_unlock();
 	if (uncork) {
-		if (drbd_uncork(connection, DATA_STREAM))
+		if (drbd_uncork(connection, DATA_STREAM) &&
+		    !test_bit(CONN_SEND_FAILED, &connection->flags))
 			return;
 	}
 
@@ -4294,7 +4295,7 @@ int drbd_sender(struct drbd_thread *thi)
 
 		err = process_sender_todo(connection);
 		if (err)
-			change_cstate(connection, C_NETWORK_FAILURE, CS_HARD);
+			drbd_send_failed(connection);
 	}
 
 	/* cleanup all currently unprocessed requests */

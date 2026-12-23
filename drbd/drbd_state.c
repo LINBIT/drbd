@@ -1146,6 +1146,17 @@ void __clear_remote_state_change(struct drbd_resource *resource)
 	clear_bit(TWOPC_PREPARING, &resource->flags);
 	drbd_clear_twopc_replies(resource);
 
+	/* The disconnect did not happen, but a connection that lost packets
+	 * must not live on. The ping work ends it, see drbd_send_failed().
+	 */
+	rcu_read_lock();
+	for_each_connection_rcu(connection, resource) {
+		if (connection->cstate[NOW] == C_CONNECTED &&
+		    test_bit(CONN_SEND_FAILED, &connection->flags))
+			drbd_queue_ping(connection);
+	}
+	rcu_read_unlock();
+
 	if (is_connect && resource->twopc_prepare_reply_cmd == 0) {
 		rcu_read_lock();
 		connection = drbd_connection_by_node_id(resource, initiator_node_id);

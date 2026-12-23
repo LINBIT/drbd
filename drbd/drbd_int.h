@@ -1072,6 +1072,7 @@ enum connection_flag {
 	CONN_DRY_RUN,		/* Expect disconnect after resync handshake. */
 	CONN_DRY_RUN_LOCAL,	/* This node asked for the dry run. */
 	DISCONNECT_EXPECTED,
+	CONN_SEND_FAILED,	/* Cannot send; wait for the commit of the peer's disconnect */
 	WAIT_FOR_PEER_CLOSE,	/* We sent the peer a disconnect it has yet to process. */
 	ABORT_DRAIN,		/* Stop waiting for the peer to close, see drbd_transport_drain() */
 	CORKED,
@@ -1199,7 +1200,7 @@ struct drbd_send_buffer {
 	char *pos; /* position within that page */
 	int allocated_size; /* currently allocated space */
 	int additional_size;  /* additional space to be added to next packet's size */
-	bool dead; /* a send failed: this stream carries a truncated packet */
+	int err; /* of the first failed send, or -EPIPE: nothing more can be sent */
 };
 
 struct drbd_mutable_buffer {
@@ -2702,6 +2703,7 @@ struct drbd_connection *drbd_create_connection(struct drbd_resource *resource,
 void drbd_transport_shutdown(struct drbd_connection *connection,
 			     enum drbd_tr_free_op op);
 void drbd_transport_drain(struct drbd_connection *connection);
+void drbd_send_failed(struct drbd_connection *connection);
 void drbd_transport_abort_drain(struct drbd_connection *connection);
 void drbd_destroy_connection(struct kref *kref);
 void conn_free_crypto(struct drbd_connection *connection);
