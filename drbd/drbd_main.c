@@ -6964,9 +6964,12 @@ int drbd_uuid_detect_finished_resyncs(struct drbd_peer_device *peer_device)
 
 		/* A resync target reports its source's current UUID without
 		 * UUID_FLAG_SYNC_TARGET: its slot is in use until it is consistent.
+		 * With the flag it is the target of another node and reports the
+		 * current UUID of that one: move bits and bitmap UUID together.
 		 */
 		if (node_id == peer_device->node_id &&
-		    (peer_device->uuid_flags & UUID_FLAG_INCONSISTENT))
+		    (peer_device->uuid_flags & UUID_FLAG_INCONSISTENT) &&
+		    !(peer_device->uuid_flags & UUID_FLAG_SYNC_TARGET))
 			continue;
 
 		if (peer_device->bitmap_uuids[node_id] == 0 && peer_md[node_id].bitmap_uuid != 0) {
