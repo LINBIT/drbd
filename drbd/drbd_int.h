@@ -2593,6 +2593,11 @@ int  drbd_bm_write_hinted(struct drbd_device *device);
 int  drbd_bm_write_lazy(struct drbd_device *device, unsigned int upper_idx);
 int drbd_bm_write_all(struct drbd_device *device,
 		      struct drbd_peer_device *peer_device);
+/* 1 MiB, see drbd_bm_zero_chunks() */
+#define DRBD_BM_CHUNK_SHIFT	11
+#define DRBD_BM_CHUNK_SECTORS	(1U << DRBD_BM_CHUNK_SHIFT)
+unsigned long *drbd_bm_zero_chunks(struct drbd_device *device, sector_t bm_sectors,
+				   unsigned long *nr_chunks);
 int drbd_bm_write_copy_pages(struct drbd_device *device,
 			     struct drbd_peer_device *peer_device);
 size_t	     drbd_bm_words(struct drbd_device *device);

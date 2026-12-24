@@ -391,6 +391,8 @@ static struct page **bm_realloc_pages(struct drbd_device *device, unsigned long 
 			/* we want to know which page it is
 			 * from the endio handlers */
 			bm_store_page_idx(page, i);
+			/* nothing is known about its on-disk location yet */
+			set_bit(BM_PAGE_NEED_WRITEOUT, &page_private(page));
 			new_pages[i] = page;
 		}
 	} else {
@@ -1648,6 +1650,68 @@ int drbd_bm_read(struct drbd_device *device,
 		 struct drbd_peer_device *peer_device)
 {
 	return bm_rw(device, BM_AIO_READ);
+}
+
+/* Is the on-disk copy of this bitmap page known to be all zero? */
+static bool bm_page_zero_on_disk(struct drbd_bitmap *b, unsigned long page_nr)
+{
+	const unsigned long in_doubt = (1UL << BM_PAGE_IO_LOCK) | (1UL << BM_PAGE_IO_ERROR) |
+		(1UL << BM_PAGE_NEED_WRITEOUT) | (1UL << BM_PAGE_LAZY_WRITEOUT);
+	unsigned long *addr;
+	bool zero;
+
+	if (READ_ONCE(page_private(b->bm_pages[page_nr])) & in_doubt)
+		return false;
+
+	addr = bm_map(b, page_nr);
+	zero = find_first_bit(addr, BITS_PER_PAGE) >= BITS_PER_PAGE;
+	bm_unmap(b, addr);
+	return zero;
+}
+
+/**
+ * drbd_bm_zero_chunks() - find the parts of the on-disk bitmap that are all zero
+ * @device:	DRBD device.
+ * @bm_sectors:	size of the on-disk bitmap area
+ * @nr_chunks:	returns the number of bits in the result
+ *
+ * Returns one bit per DRBD_BM_CHUNK_SECTORS of the on-disk bitmap, set if that
+ * chunk is known to hold only zeros. Free it with kfree(). Returns NULL if
+ * nothing is known. The caller holds the bitmap lock, with IO suspended.
+ */
+unsigned long *drbd_bm_zero_chunks(struct drbd_device *device, sector_t bm_sectors,
+				   unsigned long *nr_chunks)
+{
+	const unsigned int pages_per_chunk = DRBD_BM_CHUNK_SECTORS >> (PAGE_SHIFT - SECTOR_SHIFT);
+	struct drbd_bitmap *b = device->bitmap;
+	unsigned long chunk, nr, i;
+	unsigned long *zero_chunks;
+
+	if (!b || (b->bm_flags & BM_ON_DAX_PMEM))
+		return NULL;
+
+	/* a partial last chunk counts as unknown */
+	nr = min_t(sector_t, bm_sectors >> DRBD_BM_CHUNK_SHIFT,
+		   b->bm_number_of_pages / pages_per_chunk);
+	if (!nr)
+		return NULL;
+
+	zero_chunks = kcalloc(BITS_TO_LONGS(nr), sizeof(long), GFP_NOIO | __GFP_NOWARN);
+	if (!zero_chunks)
+		return NULL;
+
+	for (chunk = 0; chunk < nr; chunk++) {
+		for (i = 0; i < pages_per_chunk; i++) {
+			if (!bm_page_zero_on_disk(b, chunk * pages_per_chunk + i))
+				break;
+		}
+		if (i == pages_per_chunk)
+			__set_bit(chunk, zero_chunks);
+		cond_resched();
+	}
+
+	*nr_chunks = nr;
+	return zero_chunks;
 }
 
 static void push_al_bitmap_hint(struct drbd_device *device, unsigned int page_nr)

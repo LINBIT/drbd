@@ -1725,6 +1725,38 @@ static void drbd_zero_old_md_area(struct drbd_device *device, sector_t start, se
 	drbd_bm_write(device, NULL);
 }
 
+/* Zero [start, end), but skip the chunks of the old on-disk bitmap at bm_start
+ * that hold only zeros already.
+ */
+static void drbd_zero_old_md_chunks(struct drbd_device *device, sector_t start, sector_t end,
+				    sector_t bm_start, const unsigned long *zero_chunks,
+				    unsigned long nr_chunks)
+{
+	unsigned long now = jiffies, first, next = 0;
+	sector_t skip_start, skip_end, zeroed = 0;
+	const sector_t total = end - start;
+
+	while (start < end) {
+		first = zero_chunks ? find_next_bit(zero_chunks, nr_chunks, next) : nr_chunks;
+		if (first >= nr_chunks) {
+			drbd_zero_old_md_area(device, start, end);
+			zeroed += end - start;
+			break;
+		}
+		next = find_next_zero_bit(zero_chunks, nr_chunks, first);
+		skip_start = bm_start + ((sector_t)first << DRBD_BM_CHUNK_SHIFT);
+		skip_end = bm_start + ((sector_t)next << DRBD_BM_CHUNK_SHIFT);
+		if (start < skip_start) {
+			drbd_zero_old_md_area(device, start, min(skip_start, end));
+			zeroed += min(skip_start, end) - start;
+		}
+		start = max(start, skip_end);
+	}
+	drbd_info(device, "zeroing %llu of %llu KiB of the old meta data area took %u ms\n",
+		  (unsigned long long)zeroed >> 1, (unsigned long long)total >> 1,
+		  jiffies_to_msecs(jiffies - now));
+}
+
 /*
  * drbd_determine_dev_size() -  Sets the right device size obeying all constraints
  * @device:	DRBD device.
@@ -1747,6 +1779,8 @@ drbd_determine_dev_size(struct drbd_device *device, sector_t peer_current_size,
 	} prev;
 	sector_t u_size, size, prev_size;
 	struct drbd_md *md = &device->ldev->md;
+	unsigned long *zero_chunks = NULL, nr_zero_chunks = 0;
+	bool internal_md;
 	void *buffer;
 
 	int md_moved, la_size_changed;
@@ -1811,6 +1845,16 @@ drbd_determine_dev_size(struct drbd_device *device, sector_t peer_current_size,
 	}
 
 	drbd_md_set_sector_offsets(device->ldev);
+
+	/* Before the bitmap changes: what it holds now is what the old area
+	 * holds on disk. A discard is cheap, and deallocates; do not split it.
+	 */
+	internal_md = md->meta_dev_idx == DRBD_MD_INDEX_INTERNAL ||
+		      md->meta_dev_idx == DRBD_MD_INDEX_FLEX_INT;
+	if (internal_md && (flags & DDSF_NO_RESYNC) && prev.md_offset != md->md_offset &&
+	    !can_do_reliable_discards(device))
+		zero_chunks = drbd_bm_zero_chunks(device, prev.al_offset - prev.bm_offset,
+						  &nr_zero_chunks);
 
 	rcu_read_lock();
 	u_size = rcu_dereference(device->ldev->disk_conf)->disk_size;
@@ -1945,15 +1989,15 @@ drbd_determine_dev_size(struct drbd_device *device, sector_t peer_current_size,
 		/* Only after the new meta data is on disk: until then, the old
 		 * area is the only copy.
 		 */
-		if (md_moved && (flags & DDSF_NO_RESYNC) &&
-		    (md->meta_dev_idx == DRBD_MD_INDEX_INTERNAL ||
-		     md->meta_dev_idx == DRBD_MD_INDEX_FLEX_INT)) {
+		if (md_moved && (flags & DDSF_NO_RESYNC) && internal_md) {
 			sector_t start = max_t(sector_t, prev.md_offset + prev.bm_offset,
 					       prev_size);
 			sector_t end = min_t(sector_t, prev.md_offset + (4096 >> 9), size);
 
 			if (start < end)
-				drbd_zero_old_md_area(device, start, end);
+				drbd_zero_old_md_chunks(device, start, end,
+							prev.md_offset + prev.bm_offset,
+							zero_chunks, nr_zero_chunks);
 		}
 
 		if (rs)
@@ -1983,6 +2027,7 @@ drbd_determine_dev_size(struct drbd_device *device, sector_t peer_current_size,
 	lc_unlock(device->act_log);
 	wake_up(&device->al_wait);
 	drbd_resume_io(device);
+	kfree(zero_chunks);
 
 	return rv;
 }
