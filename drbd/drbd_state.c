@@ -3313,8 +3313,10 @@ static void arm_flush_masks(struct drbd_resource *resource, enum which_state whi
 		 * connected to it, so their answers may never come.
 		 */
 		if (flush_connection->peer_role[which] != R_PRIMARY) {
-			flush_connection->pending_flush_mask =
-				NODE_MASK(flush_connection->peer_node_id);
+			/* At protocol 123, DRBD 9.2.14 may never answer. */
+			if (flush_connection->agreed_pro_version >= 124)
+				flush_connection->pending_flush_mask =
+					NODE_MASK(flush_connection->peer_node_id);
 			continue;
 		}
 
