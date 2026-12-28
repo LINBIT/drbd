@@ -28,3 +28,18 @@ Description: RAID 1 over TCP/IP for Linux kernel module
  This package contains the DRBD kernel module for the kernel version
  _KVERS_
 Homepage: http://www.drbd.org
+
+Package: drbd-module-_KVERS_-dbg
+Architecture: any
+Section: debug
+Depends: drbd-module-_KVERS_ (= ${binary:Version}),
+         ${misc:Depends}
+Description: RAID 1 over TCP/IP for Linux kernel module (debug info)
+ DRBD is a block device which is designed to build high availability
+ clusters by providing a virtual shared device which keeps disks in nodes
+ synchronised using TCP/IP.
+ .
+ This package contains the debug info of the DRBD kernel modules for the
+ kernel version _KVERS_.
+ It is only needed to analyse crash dumps or to debug the modules.
+Homepage: http://www.drbd.org

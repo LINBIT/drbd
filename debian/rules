@@ -36,6 +36,7 @@ override_dh_install:
 	dh_install debian/copyright ../$(MODSRCDIR)/usr/src/modules/drbd/debian
 	dh_install debian/*modules.in ../$(MODSRCDIR)/usr/src/modules/drbd/debian
 	dh_install debian/rules ../$(MODSRCDIR)/usr/src/modules/drbd/debian
+	dh_install debian/strip-modules.sh ../$(MODSRCDIR)/usr/src/modules/drbd/debian
 	cd debian/$(MODSRCDIR)/usr/src ; tar pzfvc drbd.tar.gz modules ; rm -rf modules
 	install -m 755 debian/modass.drbd-module-source ./debian/$(MODSRCDIR)/usr/share/modass/overrides/$(MODSRCDIR)
 
@@ -72,11 +73,30 @@ DEB_BUILD_ARCH := $(shell dpkg --print-architecture)
 # certificate issued for the key. Needs a kernel v4.4 or later.
 sign_hash = $(or $(shell sed -ne 's/^CONFIG_MODULE_SIG_HASH="\?\([^"]*\)"\?$$/\1/p' $(KSRC)/include/config/auto.conf),sha512)
 
+# Unless DEB_BUILD_OPTIONS contains nostrip, the debug info of the modules
+# goes to the package $(PKGNAME)-dbg and the modules are shipped without it,
+# like the kernel's INSTALL_MOD_STRIP=1 would do (strip --strip-debug, which
+# keeps the symbol table). We can not use INSTALL_MOD_STRIP, as that strips
+# in modules_install, after signing, and so invalidates the signature. And
+# dh_strip does not handle kernel modules at all.
+# With nostrip the modules keep their debug info and there is no -dbg package.
+# A debug file has the same path below updates/ as its module.
+dbg_pkg = $(PKGNAME)-dbg
+dbg_dir = $(CURDIR)/debian/$(dbg_pkg)/usr/lib/debug/lib/modules/$(KVERS)/updates
+ifneq (,$(filter nostrip,$(DEB_BUILD_OPTIONS)))
+nostrip = y
+binary-modules: export DH_OPTIONS += -N$(dbg_pkg)
+endif
+
 binary-modules: prep-deb-files
 	dh_testdir
 	dh_testroot
 	dh_clean -k
 	$(MAKE) $(-j) -C drbd KERNEL_SOURCES=$(KSRC) MODVERSIONS=detect KERNEL=linux-$(KVERS) KDIR=$(KSRC) $(extra_make_flags)
+	set -e; if [ -z "$(nostrip)" ]; then \
+		find drbd/build-current/ -name '*.ko' \
+			-exec sh debian/strip-modules.sh "$(dbg_dir)" {} +; \
+	fi
 	set -e; if [ -n "$(DRBD_SIGN_KEY)" ]; then \
 		find drbd/build-current/ -name '*.ko' -print0 | \
 			xargs -0 -n1 $(KSRC)/scripts/sign-file -k $(sign_hash) "$(DRBD_SIGN_KEY)" "$(DRBD_SIGN_CERT)"; \
